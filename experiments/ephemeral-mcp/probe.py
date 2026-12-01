@@ -60,7 +60,7 @@ def rpc(base, method, params=None, number=1):
     return result, elapsed
 
 
-def test_surface(base):
+def test_surface(base, external=False):
     checks = []
 
     def check(value, label):
@@ -94,8 +94,20 @@ def test_surface(base):
     check(call("worker_ping", {"command": "fixture"})["error"]["code"] == -32602, "unexpected args denied")
     check(call("execute", {})["error"]["code"] == -32602, "unknown tool denied")
     check(rpc(base, "unknown/method")[0]["error"]["code"] == -32601, "unknown method denied")
-    for value, label in (("https://example.invalid", "foreign"), ("null", "opaque"), ("", "empty")):
+    for value, label in (("https://example.invalid", "foreign"), ("null", "opaque")):
         check(request(base, {"jsonrpc": "2.0", "id": 8, "method": "ping"}, headers={"Origin": value})[0] == 403, label + " Origin denied")
+    empty_status, empty_body, _ = request(base, {"jsonrpc": "2.0", "id": 9, "method": "ping"}, headers={"Origin": ""})
+    if empty_status == 403:
+        check(True, "empty Origin denied")
+        empty_origin = "DENIED"
+    elif external and empty_status == 200:
+        # A proxy may erase an empty header. The origin rejects any header
+        # that reaches it; its exact correlated ping response with 200 is
+        # evidence of changed end-to-end behavior, not an authorization PASS.
+        require(json.loads(empty_body) == {"jsonrpc": "2.0", "id": 9, "result": {}}, "unexpected empty Origin response")
+        empty_origin = "ABSENT_OR_NORMALIZED_END_TO_END_NOT_STRICT_REJECTION"
+    else:
+        raise AssertionError("empty Origin denied")
     check(request(base, raw=b"{")[0] == 200 and json.loads(request(base, raw=b"{")[1])["error"]["code"] == -32700, "malformed JSON denied")
     check(request(base, raw=b" " * 65537)[0] == 413, "oversize denied")
     latencies = []
@@ -104,7 +116,7 @@ def test_surface(base):
         require(out["result"]["content"][0]["text"] == MARKER, "repeated invocation")
         latencies.append(elapsed)
     checks.append("ten repeated calls")
-    return {"checks": checks, "count": len(checks), "fixture_sha256": hashes, "calls": 10,
+    return {"checks": checks, "count": len(checks), "fixture_sha256": hashes, "calls": 10, "empty_origin_status": empty_status, "empty_origin_observation": empty_origin,
             "latency_median_ms": statistics.median(latencies), "latency_max_ms": max(latencies)}
 
 
@@ -169,7 +181,7 @@ def run(worker, cloudflared=None):
                         time.sleep(0.5)
                     require(remote is not None, "temporary tunnel readiness deadline")
                     receipt["tunnel_startup_ms"] = round((time.monotonic() - tunnel_start) * 1000, 3)
-                    receipt["tunnel"] = test_surface(remote)
+                    receipt["tunnel"] = test_surface(remote, external=True)
                     stop(tunnel)
                     tunnel = None
                     stop(worker_process)
