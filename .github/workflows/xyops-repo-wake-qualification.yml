@@ -1,0 +1,84 @@
+name: Public xyOps repository observation qualification
+on:
+  pull_request:
+    paths:
+      - 'experiments/xyops-repo-wake/**'
+      - '.github/workflows/xyops-repo-wake-qualification.yml'
+permissions:
+  contents: read
+concurrency:
+  group: xyops-repo-wake-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  identity:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'qualification/xyops-repo-wake-r1-20261201'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 3
+    env:
+      GOTOOLCHAIN: local
+      GOPROXY: 'off'
+      GOSUMDB: 'off'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: go test -v experiments/xyops-repo-wake/main.go experiments/xyops-repo-wake/main_test.go
+  native:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'qualification/xyops-repo-wake-r1-20261201'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GOTOOLCHAIN: local
+      GOPROXY: 'off'
+      GOSUMDB: 'off'
+      QUALIFICATION_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build bounded Go observation plugin
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$QUALIFICATION_SHA"
+          go test -v experiments/xyops-repo-wake/main.go experiments/xyops-repo-wake/main_test.go
+          mkdir -p evidence/xyops-rdte-runtime
+          CGO_ENABLED=0 go build -trimpath -o evidence/xyops-rdte-runtime/repo-observer experiments/xyops-repo-wake/main.go
+          chmod 755 evidence/xyops-rdte-runtime/repo-observer
+      - name: Native pinned disposable clock
+        run: |
+          set -euo pipefail
+          docker network create xyops-repo-wake-net
+          docker volume create xyops-repo-wake-data
+          docker run -d --init --name xyops-repo-wake --hostname xyops-repo-wake \
+            --network xyops-repo-wake-net --memory 2500m --cpus 2 \
+            --publish 127.0.0.1:15522:5522 \
+            --volume xyops-repo-wake-data:/opt/xyops/data \
+            --mount type=bind,source="$PWD/evidence/xyops-rdte-runtime",target=/opt/xyops-rdte,readonly \
+            -e XYOPS_masters=xyops-repo-wake -e XYOPS_xysat_local=true -e TZ=UTC \
+            ghcr.io/pixlcore/xyops@sha256:43661e5257b26cd0cc680c3588ff8432d9e5e92dc3cd50a345529d3f260721e1
+          ready=0
+          for i in {1..60}; do
+            if curl --silent --fail http://127.0.0.1:15522/api/app/ping >/dev/null; then ready=1; break; fi
+            sleep 2
+          done
+          test "$ready" = 1
+      - name: Independently observe two scheduled public repository reads on one event
+        run: python3 experiments/xyops-repo-wake/probe.py
+      - name: Clean up disposable xyOps
+        if: always()
+        run: |
+          docker rm -f xyops-repo-wake 2>/dev/null || true
+          docker volume rm xyops-repo-wake-data 2>/dev/null || true
+          docker network rm xyops-repo-wake-net 2>/dev/null || true
+          test -z "$(docker ps -aq --filter name=^/xyops-repo-wake$)"
+          ! docker volume inspect xyops-repo-wake-data >/dev/null 2>&1
+          ! docker network inspect xyops-repo-wake-net >/dev/null 2>&1
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: native-public-repo-wake
+          path: evidence/repo-wake-receipt.json
+          retention-days: 3
+          if-no-files-found: warn
