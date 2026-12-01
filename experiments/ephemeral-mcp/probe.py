@@ -164,22 +164,40 @@ def run(worker, cloudflared=None):
                 # The outer timeout is independent of request traffic. Never emit the random URL.
                 tunnel_start = time.monotonic()
                 with logfile.open("wb") as stream:
-                    tunnel = subprocess.Popen(["timeout", "--signal=TERM", "--kill-after=5", "120s", cloudflared, "tunnel", "--no-autoupdate", "--url", local], cwd=temp, stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
+                    tunnel = subprocess.Popen(["timeout", "--signal=TERM", "--kill-after=5", "120s", cloudflared, "tunnel", "--no-autoupdate", "--protocol", "http2", "--url", local], cwd=temp, stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
                     remote = None
-                    deadline = time.monotonic() + 40
+                    observed_url = False
+                    http_status_counts = {}
+                    network_error_counts = {}
+                    deadline = time.monotonic() + 55
                     while time.monotonic() < deadline:
-                        require(tunnel.poll() is None, "tunnel process exited before readiness")
+                        if tunnel.poll() is not None:
+                            break
                         match = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com\b", logfile.read_text(errors="replace"))
                         if match:
+                            observed_url = True
                             candidate = match.group(0)
                             try:
-                                if request(candidate, method="GET", path="/healthz")[0] == 200:
+                                status, body, _ = request(candidate, method="GET", path="/healthz")
+                                key = str(status)
+                                http_status_counts[key] = http_status_counts.get(key, 0) + 1
+                                if status == 200 and json.loads(body) == {"status": "ok", "kind": "public-synthetic"}:
                                     remote = candidate
                                     break
-                            except OSError:
-                                pass
+                            except (OSError, ValueError) as exc:
+                                reason = type(exc).__name__
+                                network_error_counts[reason] = network_error_counts.get(reason, 0) + 1
                         time.sleep(0.5)
-                    require(remote is not None, "temporary tunnel readiness deadline")
+                    # Only fixed counters and categories leave this temporary log.
+                    logs = logfile.read_text(errors="replace").lower()
+                    diag = {"requested_protocol": "http2", "url_observed": observed_url, "http_status_counts": http_status_counts,
+                            "network_error_counts": network_error_counts, "registered_connection_log": "registered tunnel connection" in logs,
+                            "dns_error_log": "error looking up" in logs or "no such host" in logs,
+                            "timeout_log": "i/o timeout" in logs or "handshake did not complete" in logs,
+                            "process_alive": tunnel.poll() is None}
+                    print("TUNNEL_READINESS_DIAGNOSTIC", json.dumps(diag, sort_keys=True))
+                    receipt["tunnel_readiness"] = diag
+                    require(remote is not None, "temporary tunnel readiness deadline or process exit")
                     receipt["tunnel_startup_ms"] = round((time.monotonic() - tunnel_start) * 1000, 3)
                     receipt["tunnel"] = test_surface(remote, external=True)
                     stop(tunnel)
