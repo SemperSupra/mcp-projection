@@ -1,0 +1,80 @@
+name: Native provider credential smoke qualification
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - experiments/provider-native-smoke/**
+      - .github/workflows/provider-native-smoke.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  github-mcp:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Build exact upstream GitHub MCP
+        run: |
+          set -euo pipefail
+          mkdir -p evidence "$RUNNER_TEMP/native-mcp-bin"
+          rev=1a3b6a7a9151343200f3566ac24ea5db29f7319e
+          cd "$RUNNER_TEMP"
+          go list -m -json "github.com/github/github-mcp-server/v2@$rev" > "$GITHUB_WORKSPACE/evidence/upstream.json"
+          GOBIN="$RUNNER_TEMP/native-mcp-bin" go install "github.com/github/github-mcp-server/v2/cmd/github-mcp-server@$rev"
+          sha256sum "$RUNNER_TEMP/native-mcp-bin/github-mcp-server" > "$GITHUB_WORKSPACE/evidence/binary.sha256"
+          echo "GH_MCP_BIN=$RUNNER_TEMP/native-mcp-bin/github-mcp-server" >> "$GITHUB_ENV"
+      - name: Exercise read-only native job credential
+        env:
+          JOB_READ_TOKEN: ${{ github.token }}
+        run: python3 experiments/provider-native-smoke/probe.py github evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-github-${{ matrix.runner }}
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: warn
+  native-oidc:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify native signed workload assertion
+        run: python3 experiments/provider-native-smoke/probe.py oidc evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-oidc
+          path: evidence/
+          retention-days: 7
+  public-api:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Public metadata and credential boundary probes
+        run: python3 experiments/provider-native-smoke/probe.py public evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-provider-results
+          path: evidence/
+          retention-days: 7
