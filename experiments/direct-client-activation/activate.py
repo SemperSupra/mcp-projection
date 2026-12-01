@@ -27,7 +27,7 @@ def validate_key(path):
 
 def loopback_url(value,path_prefix):
     u=urllib.parse.urlsplit(value)
-    if u.scheme!="http" or u.hostname!="127.0.0.1" or not u.port or u.username or u.password or u.query or u.fragment or not u.path.startswith(path_prefix):
+    if u.scheme!="http" or u.hostname!="127.0.0.1" or not u.port or u.username or u.password or u.query or u.fragment or not (u.path or "/").startswith(path_prefix):
         raise ValueError("unexpected non-loopback or malformed native endpoint")
     return value
 
@@ -80,6 +80,15 @@ def main():
         # Source is pinned externally in CI or operator receipt; no build/install on production host.
         cell.start(root,a.engine,a.issuer.resolve(strict=True),a.port,a.ttl)
         ck("fixture_started",True)
+        # Native healthurl.NormalizeBaseURL strips readiness suffix and slash;
+        # the origin-only form is valid, but never accept remote origins.
+        for url in ("http://127.0.0.1:8080","http://127.0.0.1:8080/readyz"):
+            loopback_url(url,"/")
+        for url in ("http://192.0.2.1:8080/","http://127.0.0.1:8080/?secret=x","http://user@127.0.0.1:8080/"):
+            try:loopback_url(url,"/")
+            except ValueError:continue
+            raise RuntimeError("loopback validation accepted invalid URL")
+        ck("loopback_url_regression",True)
         s=cell.state(root)
         profile=root/"activation-profile.yaml";health=root/"activation-health.url"
         gateway="http://127.0.0.1:"+str(a.port)+"/mcp"
@@ -109,7 +118,10 @@ def main():
             if health.exists() and (live or info.exists()):
                 # Native health tool tests liveness, readiness and real observed poll.
                 # A fixture poll is never called a hosted poll.
-                loopback_url(health.read_text().strip(),"/")
+                health_url=health.read_text().strip()
+                u=urllib.parse.urlsplit(health_url)
+                valid_health=u.scheme=="http" and u.hostname=="127.0.0.1" and bool(u.port) and not (u.username or u.password or u.query or u.fragment) and u.path in ("","/","/readyz","/healthz")
+                if not valid_health:ck("native_health_url_boundary",False,{"scheme_http":u.scheme=="http","loopback":u.hostname=="127.0.0.1","port_present":bool(u.port),"path_kind":"empty" if not u.path else "unexpected","query_present":bool(u.query)})
                 try:r=invoke_native(binary,"health","--url-file",str(health),"--pid",str(proc.pid),"--require-control-plane-poll","--json",timeout=5)
                 except sp.TimeoutExpired:r=None
                 if r and r.returncode==0:ready=True;break
@@ -131,6 +143,9 @@ def main():
     except KeyboardInterrupt:
         record["operator_stop"]=True
         if not live:raise
+    except Exception as e:
+        record["failure_class"]=type(e).__name__
+        raise
     finally:
         record["tunnel_process_stopped"]=terminate(proc)
         if root.exists():
