@@ -1,0 +1,90 @@
+name: Public synthetic ephemeral MCP qualification
+on:
+  pull_request:
+    paths:
+      - 'experiments/ephemeral-mcp/**'
+      - '.github/workflows/ephemeral-mcp-qualification.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ephemeral-mcp-qualification-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  loopback:
+    name: Loopback synthetic MCP (${{ matrix.os }})
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'qualification/ephemeral-mcp-r1'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: experiments/ephemeral-mcp
+    env:
+      GOTOOLCHAIN: local
+      GOPROXY: 'off'
+      GOSUMDB: 'off'
+      QUALIFICATION_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build exact public synthetic fixture
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$QUALIFICATION_SHA"
+          go version
+          go vet ./...
+          go build -trimpath -o "$RUNNER_TEMP/mcp-fixture" .
+      - name: Independent loopback verification
+        run: |
+          set -euo pipefail
+          python3 probe.py --worker "$RUNNER_TEMP/mcp-fixture" --output "$RUNNER_TEMP/receipt.json"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: loopback-${{ matrix.os }}
+          path: ${{ runner.temp }}/receipt.json
+          retention-days: 3
+          if-no-files-found: error
+  quick-tunnel:
+    name: Account-free temporary HTTPS JSON MCP
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'qualification/ephemeral-mcp-r1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    defaults:
+      run:
+        working-directory: experiments/ephemeral-mcp
+    env:
+      GOTOOLCHAIN: local
+      GOPROXY: 'off'
+      GOSUMDB: 'off'
+      QUALIFICATION_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build and verify publisher-pinned cloudflared
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$QUALIFICATION_SHA"
+          go version
+          go vet ./...
+          go build -trimpath -o "$RUNNER_TEMP/mcp-fixture" .
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 60 https://github.com/cloudflare/cloudflared/releases/download/2026.11.2/cloudflared-linux-amd64 -o "$RUNNER_TEMP/cloudflared"
+          printf '%s  %s\n' '56f13335143ec0e22772963290683a84a04114a35ec64cbc794a4d39ff9bb8cf' "$RUNNER_TEMP/cloudflared" | sha256sum --check
+          chmod 700 "$RUNNER_TEMP/cloudflared"
+          "$RUNNER_TEMP/cloudflared" --version
+      - name: Verify temporary public synthetic endpoint and teardown
+        run: |
+          set -euo pipefail
+          python3 probe.py --worker "$RUNNER_TEMP/mcp-fixture" --cloudflared "$RUNNER_TEMP/cloudflared" --output "$RUNNER_TEMP/receipt.json"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: quick-tunnel
+          path: ${{ runner.temp }}/receipt.json
+          retention-days: 3
+          if-no-files-found: error
