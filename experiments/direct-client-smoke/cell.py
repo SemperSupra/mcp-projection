@@ -88,6 +88,23 @@ def start(root,kind,issuer,port,ttl):
         label="toolbelt.fixture="+prefix
         engine(s,"network","create","--label",label,prefix)
         engine(s,"run","-d","--name",prefix+"-fixture","--label",label,"--network",prefix,"--network-alias","fixture","--init","--memory","768m","--cpus","1","--pids-limit","128","--security-opt","no-new-privileges","-e","DIRECT_FIXTURE_TTL="+str(ttl),FIXTURE)
+        # A listener returning 401 proves gateway auth readiness, not upstream
+        # readiness. Wait for the actual native fixture boot and MCP init first.
+        for _ in range(90):
+            q=sp.run([kind,"exec",prefix+"-fixture","python3","-c","import json;from pathlib import Path;p=Path('/evidence/receipt.json');d=json.loads(p.read_text());assert any(x.get('name')=='direct_fixture_ready' and x.get('pass') for x in d['checks'])"],capture_output=True,timeout=5)
+            if q.returncode==0:break
+            live=sp.run([kind,"inspect","--format","{{.State.Running}}",prefix+"-fixture"],capture_output=True,text=True)
+            if live.returncode!=0 or live.stdout.strip()!="true":
+                # Only a narrow stage/failure class, no logs or raw arguments.
+                p=sp.run([kind,"cp",prefix+"-fixture:/evidence/receipt.json",str(root/"startup-receipt.json")],capture_output=True)
+                if p.returncode==0:
+                    d=json.loads((root/"startup-receipt.json").read_text())
+                    summary={"phase":d.get("phase"),"native_step":d.get("native_step"),"failed":[x.get("name") for x in d.get("checks",[]) if not x.get("pass")]}
+                    (root/"startup.json").write_text(json.dumps(summary)+"\n")
+                    (root/"startup-receipt.json").unlink(missing_ok=True)
+                raise RuntimeError("native fixture exited before readiness")
+            time.sleep(.5)
+        else:raise RuntimeError("native fixture readiness timeout")
         engine(s,"run","-d","--name",prefix+"-gateway","--label",label,"--network",prefix,"-p","127.0.0.1:"+str(port)+":39200","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges","--memory","256m","--cpus","1","--pids-limit","64","--mount","type=bind,source="+str(root/"config.yaml")+",target=/config.yaml,readonly","--mount","type=bind,source="+str(root/"jwks.json")+",target=/keys/jwks.json,readonly",IMAGE,"-f","/config.yaml")
         # No tunnel or user credential in this start phase.
         for _ in range(90):
@@ -131,7 +148,7 @@ def probe(root):
         (root/"probe.json").write_text(json.dumps({"checks":checks,"source":os.environ.get("GITHUB_SHA"),"run":os.environ.get("GITHUB_RUN_ID")},indent=2)+"\n")
     st,_,_=invoke(s,"initialize",1,None,p);ck("anonymous_denied",st in (401,403))
     st,_,_=invoke(s,"initialize",1,"incorrect",p);ck("invalid_bearer_denied",st in (401,403))
-    st,r,session=invoke(s,"initialize",1,token,p);ck("authorized_initialize",st==200 and bool(r.get("result")))
+    st,r,session=invoke(s,"initialize",1,token,p);ck("authorized_initialize",st==200 and bool(r.get("result")),{"http_status":st,"rpc_error_code":r.get("error",{}).get("code")})
     if not checks[-1]["pass"]:raise RuntimeError("initialize failed")
     invoke(s,"notifications/initialized",2,token,{},session,True)
     # Gateway may be listening before the fixture finishes native startup.
