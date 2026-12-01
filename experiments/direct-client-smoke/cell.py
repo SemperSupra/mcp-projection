@@ -119,6 +119,10 @@ def start(root,kind,issuer,port,ttl):
         try:stop(root)
         except Exception:pass
         raise
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs):
+        return None
+
 def invoke(s,method,i,token,params=None,session=None,notify=False):
     data={"jsonrpc":"2.0","method":method}
     if not notify:data["id"]=i
@@ -131,7 +135,10 @@ def invoke(s,method,i,token,params=None,session=None,notify=False):
     if u.scheme!="http" or u.hostname!="127.0.0.1" or not u.port or u.username or u.password or u.query or u.fragment:raise ValueError("fixture endpoint must be loopback HTTP")
     request=urllib.request.Request(endpoint,data=json.dumps(data).encode(),headers=h)
     try:
-        with urllib.request.urlopen(request,timeout=30) as r:
+        # Keep the fixture bearer on the validated local origin. Never use
+        # ambient proxies, global openers, or follow HTTP redirects.
+        opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
+        with opener.open(request,timeout=30) as r:
             sess=r.headers.get("Mcp-Session-Id") or session
             if notify:return r.status,{},sess
             if "text/event-stream" in r.headers.get("Content-Type",""):
