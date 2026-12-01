@@ -19,6 +19,8 @@ const limit = 2 << 20
 type service struct {
  role string
  calls atomic.Uint64
+ rejects atomic.Uint64
+ lastReject atomic.Value
 }
 
 func (s *service) github(ctx context.Context) map[string]any {
@@ -67,6 +69,9 @@ func write(w http.ResponseWriter,id json.RawMessage,r any,code int) {
  if code!=0{v["error"]=map[string]any{"code":code,"message":"invalid or unsupported request"}}else{v["result"]=r}
  _=json.NewEncoder(w).Encode(v)
 }
+func (s *service) reject(w http.ResponseWriter,id json.RawMessage,category string){
+ s.rejects.Add(1); s.lastReject.Store(category); write(w,id,nil,-32602)
+}
 func (s *service) handle(w http.ResponseWriter,r *http.Request){
  if r.Method!="POST"{w.WriteHeader(405);return}
  var q struct{JSONRPC string `json:"jsonrpc"`; ID json.RawMessage `json:"id"`; Method string `json:"method"`; Params json.RawMessage `json:"params"`}
@@ -80,13 +85,16 @@ func (s *service) handle(w http.ResponseWriter,r *http.Request){
  case "tools/list":
  write(w,q.ID,map[string]any{"tools":[]any{map[string]any{"name":"read_metadata","description":"Read fixed public "+s.role+" metadata. No account data, inference or mutation.","inputSchema":map[string]any{"type":"object","properties":map[string]any{},"additionalProperties":false}}}},0)
  case "tools/call":
- var p struct{Name string `json:"name"`; Arguments json.RawMessage `json:"arguments"`}
+ var p struct{Name string `json:"name"`; Arguments json.RawMessage `json:"arguments"`; Meta json.RawMessage `json:"_meta"`}
  decoder:=json.NewDecoder(strings.NewReader(string(q.Params)));decoder.DisallowUnknownFields()
- if decoder.Decode(&p)!=nil||p.Name!="read_metadata"{write(w,q.ID,nil,-32602);return}
- if len(p.Arguments)>0 {
+ if decoder.Decode(&p)!=nil{s.reject(w,q.ID,"INVALID_CALL_ENVELOPE");return}
+ if p.Name!="read_metadata"{s.reject(w,q.ID,"UNRECOGNIZED_TOOL");return}
+ // MCP metadata is protocol information only, never identity or authority.
+ if len(p.Meta)>0 && !strings.HasPrefix(strings.TrimSpace(string(p.Meta)),"{") && string(p.Meta)!="null" {s.reject(w,q.ID,"INVALID_PROTOCOL_METADATA");return}
+ if len(p.Arguments)>0 && strings.TrimSpace(string(p.Arguments))!="null" {
   var a map[string]json.RawMessage
   if !strings.HasPrefix(strings.TrimSpace(string(p.Arguments)),"{")||json.Unmarshal(p.Arguments,&a)!=nil||len(a)!=0{
-   write(w,q.ID,nil,-32602);return}
+   s.reject(w,q.ID,"INVALID_ARGUMENTS");return}
  }
  s.calls.Add(1)
  var result map[string]any
@@ -105,7 +113,7 @@ func main(){
  mux.HandleFunc("/mcp",s.handle)
  mux.HandleFunc("/health",func(w http.ResponseWriter,r *http.Request){
   if r.Method!="GET"{w.WriteHeader(405);return}
-  _=json.NewEncoder(w).Encode(map[string]any{"ready":true,"calls":s.calls.Load(),"role":s.role})
+  _=json.NewEncoder(w).Encode(map[string]any{"ready":true,"calls":s.calls.Load(),"role":s.role,"rejects":s.rejects.Load(),"last_reject":s.lastReject.Load()})
  })
  server:=http.Server{Addr:":8080",Handler:mux,ReadHeaderTimeout:5*time.Second,ReadTimeout:10*time.Second,WriteTimeout:30*time.Second,IdleTimeout:30*time.Second,MaxHeaderBytes:16384}
  if err:=server.ListenAndServe();err!=nil{fmt.Fprintln(os.Stderr,"upstream stopped");os.Exit(1)}
