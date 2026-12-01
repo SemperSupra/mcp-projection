@@ -1,0 +1,3 @@
+PUBLIC_SYNTHETIC_SKILL_V2
+Purpose: return the integer 2.
+Authority: none.
