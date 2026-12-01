@@ -1,0 +1,89 @@
+name: Storage and SSH MCP candidate qualification
+on:
+  push:
+    branches: [rdte/storage-shell-mcp-r1]
+    paths:
+      - experiments/storage-shell-mcp/**
+      - .github/workflows/storage-shell-mcp.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualification:
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [rclone, ssh]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fixture prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          if ! test -x /usr/sbin/sshd; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends openssh-server
+          fi
+          ssh -V 2>&1 | tee evidence/native-ssh-version.txt
+      - uses: actions/setup-node@v4
+        if: matrix.lane == 'rclone'
+        with:
+          node-version: '22'
+      - name: Resolve and install exact rclone candidate
+        if: matrix.lane == 'rclone'
+        shell: bash
+        run: |
+          set -euo pipefail
+          v="$(curl -fsSL --retry 2 https://downloads.rclone.org/version.txt | sed -n 's/^rclone \(v[0-9][0-9.]*\)$/\1/p' | head -1)"
+          [[ "$v" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          case "$(uname -m)" in x86_64) arch=amd64;; aarch64) arch=arm64;; *) exit 2;; esac
+          file="rclone-$v-linux-$arch.zip"
+          cd "$RUNNER_TEMP"
+          curl -fsSLO --retry 2 "https://downloads.rclone.org/$v/$file"
+          curl -fsSLo rclone-SHA256SUMS "https://downloads.rclone.org/$v/SHA256SUMS"
+          grep -E " [*]?$file$" rclone-SHA256SUMS | sha256sum -c -
+          sha256sum "$file" > "$GITHUB_WORKSPACE/evidence/rclone-archive.sha256"
+          unzip -q "$file"
+          mkdir -p "$RUNNER_TEMP/mcp-bin"
+          install -m 755 "rclone-$v-linux-$arch/rclone" "$RUNNER_TEMP/mcp-bin/rclone"
+          echo "$RUNNER_TEMP/mcp-bin" >> "$GITHUB_PATH"
+          nv="$(npm view rclone-mcp version)"
+          [[ "$nv" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          npm view "rclone-mcp@$nv" version dist.integrity dist.tarball --json > "$GITHUB_WORKSPACE/evidence/rclone-mcp-package.json"
+          npm install --prefix "$RUNNER_TEMP/rclone-mcp" --no-audit --no-fund "rclone-mcp@$nv"
+          sha256sum "$RUNNER_TEMP/rclone-mcp/package-lock.json" > "$GITHUB_WORKSPACE/evidence/npm-lock.sha256"
+          echo "RCLONE_MCP_VERSION=$nv" >> "$GITHUB_ENV"
+          echo "RCLONE_MCP_BIN=$RUNNER_TEMP/rclone-mcp/node_modules/.bin/rclone-mcp" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@v5
+        if: matrix.lane == 'ssh'
+        with:
+          go-version: 'stable'
+          cache: false
+      - name: Resolve and install exact SSH candidate
+        if: matrix.lane == 'ssh'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          go list -m -json github.com/denysvitali/ssh-mcp@latest > "$GITHUB_WORKSPACE/evidence/ssh-mcp-module.json"
+          v="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["Version"])' "$GITHUB_WORKSPACE/evidence/ssh-mcp-module.json")"
+          mkdir -p "$RUNNER_TEMP/mcp-bin"
+          GOBIN="$RUNNER_TEMP/mcp-bin" go install "github.com/denysvitali/ssh-mcp@$v"
+          sha256sum "$RUNNER_TEMP/mcp-bin/ssh-mcp" > "$GITHUB_WORKSPACE/evidence/ssh-mcp.sha256"
+          echo "SSH_MCP_BIN=$RUNNER_TEMP/mcp-bin/ssh-mcp" >> "$GITHUB_ENV"
+      - name: Exercise candidate using disposable local credentials
+        run: python3 experiments/storage-shell-mcp/probe.py "${{ matrix.lane }}" evidence
+      - name: Retain minimized evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: storage-shell-${{ matrix.lane }}-${{ matrix.runner }}
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 7
