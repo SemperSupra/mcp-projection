@@ -60,16 +60,15 @@ def prepare():
             bearerMethodsSupported: [header]
         mcpAuthorization:
           rules:
-          - 'jwt.sub == "fixture-owner" && jwt.tenant == "fixture-tenant" && jwt.snapshot == "__DIGEST__" && mcp.tool.name == "read_metadata"'
+          - 'jwt.sub == "fixture-owner" && jwt.tenant == "fixture-tenant" && jwt.snapshot == "__DIGEST__" && jwt.client_id == "client-a" && jwt.belt == "engineering" && mcp.tool.target == "github" && mcp.tool.name == "read_metadata"'
+          - 'jwt.sub == "fixture-owner" && jwt.tenant == "fixture-tenant" && jwt.snapshot == "__DIGEST__" && jwt.client_id == "client-b" && jwt.belt == "research" && mcp.tool.target == "openrouter" && mcp.tool.name == "read_metadata"'
       backends:
       - mcp:
           targets:
           - name: github
-            condition: 'jwt.client_id == "client-a" && jwt.belt == "engineering"'
             mcp:
               host: http://belt-github:8080/mcp
           - name: openrouter
-            condition: 'jwt.client_id == "client-b" && jwt.belt == "research"'
             mcp:
               host: http://belt-openrouter:8080/mcp
 """.replace("__DIGEST__",DIGEST)
@@ -138,8 +137,8 @@ def test(phase,output):
             check(name+"-isolated-discovery",status==200 and names==[expected],{"names":names})
             before=health()
             status,body,session=invoke("tools/call",5,tok,session,{"name":other+"_read_metadata","arguments":{}})
-            check(name+"-cross-tool-denied",denied(status,body),{"http":status})
             check(name+"-denied-before-upstream",health()==before)
+            check(name+"-cross-tool-denied",denied(status,body),{"http":status})
             status,body,session=invoke("tools/call",6,tok,session,{"name":expected,"arguments":{}})
             result=body.get("result",{})
             detail={}
