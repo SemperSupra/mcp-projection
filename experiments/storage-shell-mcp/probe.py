@@ -5,6 +5,9 @@ P=pathlib.Path
 lane=sys.argv[1]
 out=P(sys.argv[2]);out.mkdir(parents=True,exist_ok=True)
 receipt={"lane":lane,"source":os.environ.get("GITHUB_SHA"),"run":os.environ.get("GITHUB_RUN_ID"),"checks":[],"tools":[],"versions":{},"credential_scope":"runtime-generated fixture only"}
+try:
+    receipt["pr_head"]=json.loads(P(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"]["head"]["sha"]
+except (KeyError, OSError, ValueError):pass
 def save(): (out/"receipt.json").write_text(json.dumps(receipt,indent=2)+"\n")
 def check(name,condition,detail=None):
     item={"name":name,"pass":bool(condition)}
@@ -99,7 +102,11 @@ def ssh_test():
     ok,r=cmd("printf '%s|%s' \"$PWD\" \"$RDTE_STATE\"");check("shell_state_persists",ok and has(r,"fixture-state") and has(r,"/rdte"))
     ok,r=cmd("printf '%s' fixture-bytes > witness.txt");check("remote_file_write",ok)
     witness=run(*sshbase,"cat rdte/witness.txt");check("independent_ssh_readback",witness=="fixture-bytes",witness)
-    ok,r=cmd("test -t 0 && printf PTY_OK",enable_pty=True);check("pty_allocated",ok and has(r,"PTY_OK"))
+    native=run(*sshbase[:-1],"-tt",sshbase[-1],"test -t 0 && test -t 1 && printf NATIVE_PTY_OK")
+    check("native_pty_baseline","NATIVE_PTY_OK" in native)
+    ok,r=cmd("for fd in 0 1 2; do if test -t $fd; then printf TTY_%s $fd; else printf PIPE_%s $fd; fi; done; printf END",enable_pty=True,pty_rows=24,pty_cols=80)
+    flags=[x for x in ("TTY_0","TTY_1","TTY_2","PIPE_0","PIPE_1","PIPE_2","END") if has(r,x)]
+    check("pty_allocated",ok and all(x in flags for x in ("TTY_0","TTY_1","TTY_2")),{"flags":flags,"exit_code":extract(r,"exit_code")})
     ok,r=cmd("sh -c 'exit 7'");check("nonzero_exit_observed",extract(r,"exit_code")==7,extract(r,"exit_code"))
     ok,r=record_call(m,"ssh_close",{"connection_id":"fixture"});check("ssh_close",ok)
     ok,r=cmd("printf SHOULD_NOT_RUN");check("closed_session_rejected",not ok)
@@ -161,7 +168,113 @@ def rclone_test():
     check("rc_survives_mcp_disconnect",rc.poll() is None and "version" in http_json(url+"/core/version",auth))
     m=MCP([os.environ["RCLONE_MCP_BIN"]],dict(mcpenv,RCLONE_READ_ONLY="true"))
     check("read_only_copy_not_discovered",not ({"operations_copyfile","sync_copy"} & {t["name"] for t in m.tools}))
-m=rc=sshd=None
+    m.close();m=None
+    rclone_http_test(mcpenv,source)
+
+def http_status(url,token=None):
+    req=urllib.request.Request(url,headers={"Authorization":"Bearer "+token} if token else {})
+    try:
+        with urllib.request.urlopen(req,timeout=3) as r:return r.status
+    except urllib.error.HTTPError as e:return e.code
+def rclone_http_test(mcpenv,source):
+    global http_proc
+    p=port();token=secrets.token_urlsafe(32)
+    url="http://127.0.0.1:"+str(p)+"/mcp"
+    http_proc=sp.Popen([os.environ["RCLONE_MCP_BIN"],"http","--host","127.0.0.1","--port",str(p),"--read-only"],env=dict(mcpenv,RCLONE_MCP_TOKEN=token),stdout=sp.DEVNULL,stderr=sp.DEVNULL,start_new_session=True)
+    ready(p,http_proc)
+    check("mcp_http_missing_token_denied",http_status(url)==401)
+    check("mcp_http_bad_token_denied",http_status(url,"wrong")==401)
+    session=None;seq=0;protocol="2024-11-05"
+    def call(method,params,notify=False):
+        nonlocal session,seq,protocol
+        seq+=1;msg={"jsonrpc":"2.0","method":method,"params":params}
+        if not notify:msg["id"]=seq
+        headers={"Authorization":"Bearer "+token,"Content-Type":"application/json","Accept":"application/json, text/event-stream","MCP-Protocol-Version":protocol}
+        if session:headers["Mcp-Session-Id"]=session
+        req=urllib.request.Request(url,data=json.dumps(msg).encode(),headers=headers)
+        try:
+            with urllib.request.urlopen(req,timeout=12) as res:
+                session=res.headers.get("Mcp-Session-Id") or session
+                if notify:return {}
+                if "text/event-stream" in res.headers.get("Content-Type",""):
+                    while True:
+                        line=res.readline()
+                        if not line:break
+                        if line.startswith(b"data:"):
+                            obj=json.loads(line[5:])
+                            if obj.get("id")==seq:return obj
+                    return {}
+                return json.load(res)
+        except urllib.error.HTTPError as e:return {"http_error":e.code}
+    r=call("initialize",{"protocolVersion":protocol,"capabilities":{},"clientInfo":{"name":"http-fixture","version":"1"}})
+    protocol=r.get("result",{}).get("protocolVersion",protocol)
+    check("mcp_http_authenticated_init",bool(session and r.get("result",{}).get("protocolVersion")),protocol)
+    call("notifications/initialized",{},notify=True)
+    r=call("tools/list",{});names={t["name"] for t in r.get("result",{}).get("tools",[])}
+    check("mcp_http_read_only_discovery","operations_list" in names and "operations_copyfile" not in names,len(names))
+    r=call("tools/call",{"name":"operations_list","arguments":{"fs":str(source),"remote":""}})
+    check("mcp_http_authenticated_read",has(r,"payload.bin") and not r.get("result",{}).get("isError"))
+    r=call("tools/call",{"name":"operations_copyfile","arguments":{"srcFs":str(source),"srcRemote":"payload.bin","dstFs":"fixture:","dstRemote":"denied.bin"}})
+    check("mcp_http_direct_write_denied",bool(r.get("error") or r.get("http_error") or r.get("result",{}).get("isError")))
+    check("denied_destination_absent",run(*sshbase,"test ! -e denied.bin && printf ABSENT")=="ABSENT")
+    if session:
+        req=urllib.request.Request(url,method="DELETE",headers={"Authorization":"Bearer "+token,"Mcp-Session-Id":session,"MCP-Protocol-Version":protocol})
+        with urllib.request.urlopen(req,timeout=10) as res:check("mcp_http_session_closed",res.status in (200,204))
+        r=call("tools/list",{});check("mcp_http_closed_session_denied",r.get("http_error")==404)
+def remote_shell_test():
+    global m,rc
+    receipt["versions"]["remote_shell_mcp"]=run("go","version","-m",os.environ["REMOTE_SHELL_BIN"]).splitlines()[:3]
+    p=port();handle=tmp/"daemon.json"
+    daemon_env=dict(env,REMOTE_SHELL_MCP_FORMAT="json",XDG_CONFIG_HOME=str(tmp/"xdg"))
+    rc=sp.Popen([os.environ["REMOTE_SHELL_DAEMON"],"-addr","127.0.0.1:"+str(p),"-state",str(tmp/"state.json"),"-lock",str(tmp/"daemon.lock"),"-handle",str(handle),"-format","json"],env=daemon_env,stdout=sp.DEVNULL,stderr=sp.DEVNULL,start_new_session=True)
+    ready(p,rc)
+    for i in range(50):
+        if handle.exists():break
+        time.sleep(.1)
+    check("daemon_handle_private",handle.exists() and handle.stat().st_mode & 0o777==0o600)
+    url="http://127.0.0.1:"+str(p)+"/sse"
+    check("daemon_no_bearer_denied",http_status(url)==401)
+    check("daemon_wrong_bearer_denied",http_status(url,"wrong")==401)
+    args=[os.environ["REMOTE_SHELL_BIN"],"-no-spawn","-handle",str(handle)]
+    m=MCP(args,daemon_env)
+    spec={"user":"mcpfixture","addresses":["127.0.0.1:"+str(sshport)],"auth":{"key_path":str(key)},"known_hosts_path":str(known),"insecure":False}
+    wrong=tmp/"wrong_hosts";wrong.write_text(f"[127.0.0.1]:{sshport} "+P(str(badkey)+".pub").read_text())
+    ok,r=m.call("ssh_connect",{"id":"wrong-host-key","spec":dict(spec,known_hosts_path=str(wrong))});check("wrong_host_key_rejected",not ok)
+    ok,r=m.call("ssh_connect",{"id":"fixture","spec":spec});check("pinned_host_key_authenticated",ok)
+    if not ok:raise RuntimeError("connect failed")
+    ok,r=m.call("ssh_exec",{"session_id":"fixture","command":"id -un"});check("native_remote_identity",ok and has(r,"mcpfixture"))
+    shell={"session_id":"fixture","shell_id":"terminal"}
+    ok,r=m.call("ssh_shell_open",dict(shell,rows=24,cols=80,term="xterm"));check("interactive_shell_open",ok)
+    if not ok:raise RuntimeError("shell open failed")
+    def write(data):
+        return m.call("ssh_shell_write",dict(shell,data=data))
+    def read_until(marker):
+        acc=""
+        for i in range(15):
+            ok,r=m.call("ssh_shell_read",dict(shell,timeout_ms=500))
+            data=extract(r,"data")
+            if isinstance(data,str):acc+=data
+            if marker in acc:return acc
+        return acc
+    write("stty -echo; printf '%s%s\\n' ECHO_ OFF\n")
+    read_until("ECHO_OFF")
+    ok,r=write("mkdir -p rdte; cd rdte; export RDTE_STATE=fixture-state; if test -t 0 && test -t 1; then printf '%s%s\\n' PTY_ OK; fi\n")
+    output=read_until("PTY_OK");check("real_interactive_pty",ok and "PTY_OK" in output)
+    ok,r=m.call("ssh_shell_resize",dict(shell,rows=37,cols=91));check("pty_resize_accepted",ok)
+    write("stty size; printf '%s%s\\n' SIZE_ END\n")
+    output=read_until("SIZE_END");check("pty_size_native_observed","37 91" in output)
+    write("printf '%s' \"$RDTE_STATE\" > witness.txt; printf '%s%s\\n' WRITE_ END\n")
+    read_until("WRITE_END");check("interactive_native_file_readback",run(*sshbase,"cat rdte/witness.txt")=="fixture-state")
+    m.close();m=None
+    check("persistent_daemon_after_client_disconnect",rc.poll() is None)
+    m=MCP(args,daemon_env)
+    write("printf '%s|%s\\n' \"$PWD\" \"$RDTE_STATE\"; printf '%s%s\\n' REATTACH_ END\n")
+    output=read_until("REATTACH_END");check("pty_reattach_state_preserved","/rdte|fixture-state" in output)
+    ok,r=m.call("ssh_shell_close",shell);check("interactive_shell_closed",ok)
+    ok,r=write("printf SHOULD_NOT_RUN\n");check("closed_shell_write_denied",not ok)
+    ok,r=m.call("ssh_disconnect",{"id":"fixture"});check("ssh_session_closed",ok)
+
+m=rc=sshd=http_proc=None
 with tempfile.TemporaryDirectory(prefix="mcp-fixture-") as d:
     tmp=P(d);tmp.chmod(0o700);env={k:v for k,v in os.environ.items() if k in ("PATH","HOME","LANG","LC_ALL","GITHUB_SHA","GITHUB_RUN_ID")}
     key=tmp/"client";badkey=tmp/"bad";hostkey=tmp/"host";known=tmp/"known_hosts"
@@ -185,21 +298,32 @@ with tempfile.TemporaryDirectory(prefix="mcp-fixture-") as d:
         check("native_ssh_fixture",run(*sshbase,"id -un")=="mcpfixture")
         if lane=="ssh":ssh_test()
         elif lane=="rclone":rclone_test()
+        elif lane=="remote-shell":remote_shell_test()
         else:raise RuntimeError("invalid lane")
     except Exception as e:
         # Keep exception class only: never emit command arguments or credential-bearing errors.
         check("execution_completed",False,type(e).__name__)
     finally:
         if m:m.close()
+        if http_proc:
+            try:os.killpg(http_proc.pid,signal.SIGTERM);http_proc.wait(5)
+            except Exception:http_proc.kill();http_proc.wait()
         if rc:
             try:os.killpg(rc.pid,signal.SIGTERM);rc.wait(5)
             except Exception:rc.kill();rc.wait()
         if sshd:
-            try:run("sudo","kill","-TERM",str(sshd.pid));sshd.wait(5)
+            try:
+                pid=(tmp/"sshd.pid").read_text().strip()
+                run("sudo","kill","-TERM",pid);sshd.wait(5)
             except Exception:pass
+            try:
+                with socket.create_connection(("127.0.0.1",sshport),timeout=.5):closed=False
+            except OSError:closed=True
+            check("sshd_listener_closed",closed)
         sp.run(["sudo","pkill","-KILL","-u","mcpfixture"],capture_output=True)
         sp.run(["sudo","userdel","-r","mcpfixture"],capture_output=True)
         check("fixture_account_removed",sp.run(["id","mcpfixture"],capture_output=True).returncode!=0)
+        check("http_mcp_stopped",http_proc is None or http_proc.poll() is not None)
         check("mcp_and_rc_stopped",(m is None or m.p.poll() is not None) and (rc is None or rc.poll() is not None))
         save()
 receipt["all_pass"]=all(c["pass"] for c in receipt["checks"]);save()
