@@ -290,8 +290,7 @@ func main() {
   if o.Auth=="public" {r.Status="PUBLIC_READ_AVAILABLE"}
  case "normalize":
   b,e:=io.ReadAll(io.LimitReader(os.Stdin,maxBody+1))
-  if e!=nil {r=base(o.Name,"INVALID_RESPONSE","caller-supplied-unverified")}
-  else {r=normalize(o,b,"caller-supplied-unverified")}
+  if e!=nil {r=base(o.Name,"INVALID_RESPONSE","caller-supplied-unverified")} else {r=normalize(o,b,"caller-supplied-unverified")}
  case "public":
   t:=http.DefaultTransport.(*http.Transport).Clone();t.Proxy=nil
   r=fetchPublic(context.Background(),o,t)
