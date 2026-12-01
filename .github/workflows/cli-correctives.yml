@@ -1,0 +1,39 @@
+name: CLI corrective discovery R2
+on:
+  pull_request:
+    paths:
+      - 'experiments/cli-correctives/**'
+      - '.github/workflows/cli-correctives.yml'
+permissions:
+  contents: read
+concurrency:
+  group: cli-corrective-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  diagnose:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'qualification/cli-correctives-r2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: [gitlab, colab, kaggle, google-cloud]
+    env:
+      QUALIFICATION_SHA: ${{ github.event.pull_request.head.sha }}
+      PROVIDER: ${{ matrix.provider }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Classified credential-free discovery
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$QUALIFICATION_SHA"
+          python3 experiments/cli-correctives/diagnose.py --provider "$PROVIDER" --output "$RUNNER_TEMP/receipt.json"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: cli-r2-${{ matrix.provider }}
+          path: ${{ runner.temp }}/receipt.json
+          retention-days: 3
+          if-no-files-found: error
