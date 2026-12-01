@@ -3,7 +3,7 @@
 Existing Agentgateway image and existing R5 fixture are reused.
 The optional tunnel profile references externally authorized credentials only.
 """
-import argparse, base64, hashlib, importlib.util, json, os, pathlib, re, secrets, shutil, subprocess as sp, sys, time, urllib.error, urllib.request
+import argparse, base64, hashlib, importlib.util, json, os, pathlib, re, secrets, shutil, subprocess as sp, sys, time, urllib.error, urllib.request, urllib.parse
 
 IMAGE="cr.agentgateway.dev/agentgateway@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b"
 FIXTURE="toolbelt-direct-fixture:rdte"
@@ -126,7 +126,10 @@ def invoke(s,method,i,token,params=None,session=None,notify=False):
     h={"Content-Type":"application/json","Accept":"application/json, text/event-stream","MCP-Protocol-Version":"2025-06-18"}
     if token:h["Authorization"]="Bearer "+token
     if session:h["Mcp-Session-Id"]=session
-    request=urllib.request.Request("http://127.0.0.1:"+str(s["port"])+"/mcp",data=json.dumps(data).encode(),headers=h)
+    endpoint=s.get("endpoint") or "http://127.0.0.1:"+str(s["port"])+"/mcp"
+    u=urllib.parse.urlsplit(endpoint)
+    if u.scheme!="http" or u.hostname!="127.0.0.1" or not u.port or u.username or u.password or u.query or u.fragment:raise ValueError("fixture endpoint must be loopback HTTP")
+    request=urllib.request.Request(endpoint,data=json.dumps(data).encode(),headers=h)
     try:
         with urllib.request.urlopen(request,timeout=30) as r:
             sess=r.headers.get("Mcp-Session-Id") or session
@@ -139,8 +142,10 @@ def invoke(s,method,i,token,params=None,session=None,notify=False):
                 return r.status,{},sess
             return r.status,json.loads(r.read(1<<20)),sess
     except urllib.error.HTTPError as e:return e.code,{},session
-def probe(root):
-    s=state(root);token=(root/"token-alpha.txt").read_text();wrong=(root/"token-beta.txt").read_text()
+def probe(root,endpoint=None):
+    s=state(root)
+    if endpoint:s["endpoint"]=endpoint
+    token=(root/"token-alpha.txt").read_text();wrong=(root/"token-beta.txt").read_text()
     p={"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"local-qualification-client","version":"1"}}
     checks=[]
     def ck(name,ok,detail=None):
