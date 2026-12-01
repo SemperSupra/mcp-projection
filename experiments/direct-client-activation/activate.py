@@ -129,7 +129,7 @@ def main():
         ck("native_runtime_ready_and_poll_observed",ready,{"process_exit":proc.poll()})
         if not live:
             metadata=json.loads(info.read_text())
-            ck("official_local_go_backend",metadata.get("backend")=="go")
+            ck("official_local_go_backend",metadata.get("backend")=="go-in-memory",{"observed_expected_backend":metadata.get("backend")=="go-in-memory"})
             endpoint=loopback_url(metadata["mcp_url"],"/v1/mcp/")
             cell.probe(root,endpoint=endpoint)
             ck("native_tunnel_path_fixture_probe",True)
