@@ -169,12 +169,113 @@ def rclone_test():
     check("cross_backend_integrity",dst==digest,{"bytes":len(payload),"source_sha256":digest,"destination_sha256":dst})
     check("source_retained",(source/"payload.bin").read_bytes()==payload)
     ok,r=m.call("operations_list",{"fs":"fixture:","remote":""});check("mcp_destination_list",ok and has(r,"payload.bin"))
+    rclone_resilience(mcpenv,source,url,auth,config)
     m.close();m=None
     check("rc_survives_mcp_disconnect",rc.poll() is None and "version" in http_json(url+"/core/version",auth))
     m=MCP([os.environ["RCLONE_MCP_BIN"]],dict(mcpenv,RCLONE_READ_ONLY="true"))
     check("read_only_copy_not_discovered",not ({"operations_copyfile","sync_copy"} & {t["name"] for t in m.tools}))
     m.close();m=None
     rclone_http_test(mcpenv,source)
+
+
+def rclone_resilience(mcpenv,source,rcurl,auth,config):
+    global m,s3proc
+    receipt["security_findings"]=[]
+    def finding(name,observed):
+        receipt["security_findings"].append({"name":name,"observed":bool(observed),"classification":"raw candidate boundary, not a production security pass"});save()
+    def cp(src,dstfs,dst,**kw):
+        return m.call("operations_copyfile",dict(srcFs=str(source),srcRemote=src,dstFs=dstfs,dstRemote=dst,**kw))
+    def remote_hash(path):
+        try:return run(*sshbase,"sha256sum "+shlex.quote(path)).split()[0]
+        except sp.CalledProcessError:return None
+    def waitjob(jobid,limit=60):
+        for i in range(limit):
+            ok,r=m.call("job_status",{"jobid":jobid})
+            if extract(r,"finished"):return r
+            time.sleep(.2)
+        return {}
+    # Use distinct source and destination bytes, not a same-name false-positive.
+    old=b"original-destination";new=b"replacement-content-is-distinct"
+    (source/"conflict.bin").write_bytes(new)
+    run(*sshbase,"printf %s original-destination > conflict.bin")
+    ok,r=cp("conflict.bin","fixture:","conflict.bin",_config={"Immutable":True})
+    preserved=remote_hash("conflict.bin")==hashlib.sha256(old).hexdigest()
+    check("immutable_conflict_preserves_destination",preserved,{"copy_reported_success":ok})
+    # Explicitly exercise normal overwrite in our disposable fixture.
+    ok,r=cp("conflict.bin","fixture:","conflict.bin")
+    replaced=remote_hash("conflict.bin")==hashlib.sha256(new).hexdigest()
+    check("explicit_fixture_overwrite",ok and replaced)
+    finding("ordinary_copy_can_overwrite",replaced)
+    ok,r=cp("missing.bin","fixture:","missing.bin")
+    check("missing_source_is_error",not ok and remote_hash("missing.bin") is None)
+    # Force a real transfer to remain in flight long enough to cancel.
+    data=secrets.token_bytes(4*1024*1024);(source/"large.bin").write_bytes(data)
+    expected=hashlib.sha256(data).hexdigest()
+    check("large_fixture_created",(source/"large.bin").stat().st_size==len(data))
+    http_json(rcurl+"/core/bwlimit",auth,{"rate":"128k"})
+    try:
+        ok,r=cp("large.bin","fixture:","cancelled.bin",run_in_background=True)
+        jid=extract(r,"jobid") or extract(r,"job_id")
+        check("throttled_async_job_started",ok and jid is not None)
+        if jid is None:raise RuntimeError("no job id")
+        ok,r=m.call("job_status",{"jobid":jid})
+        check("job_observed_in_flight",ok and extract(r,"finished") is False)
+        m.close();m=None
+        m=MCP([os.environ["RCLONE_MCP_BIN"]],mcpenv)
+        ok,r=m.call("job_status",{"jobid":jid})
+        check("job_visible_after_client_restart",ok and extract(r,"id") in (None,jid))
+        ok,r=m.call("job_stop",{"jobid":jid})
+        terminal=waitjob(jid)
+        check("cancel_terminal_failure",ok and extract(terminal,"finished") is True and extract(terminal,"success") is False)
+        check("cancel_did_not_commit_complete_file",remote_hash("cancelled.bin")!=expected)
+    finally:http_json(rcurl+"/core/bwlimit",auth,{"rate":"off"})
+    started=time.monotonic()
+    ok,r=cp("large.bin","fixture:","cancelled.bin",run_in_background=True)
+    jid=extract(r,"jobid") or extract(r,"job_id")
+    terminal=waitjob(jid) if jid is not None else {}
+    elapsed=time.monotonic()-started
+    check("cancel_retry_verified_integrity",ok and extract(terminal,"success") is True and remote_hash("cancelled.bin")==expected,{"bytes":len(data),"elapsed_seconds":round(elapsed,3)})
+    check("large_source_retained",hashlib.sha256((source/"large.bin").read_bytes()).hexdigest()==expected)
+    # Shared RC jobs and path scope are intentionally examined only with benign
+    # fixture canaries. No actual config/password/host data is requested.
+    outside=tmp/"other-fixture-root";outside.mkdir();(outside/"nonsecret-canary.txt").write_text("synthetic")
+    ok,r=m.call("operations_list",{"fs":str(outside),"remote":"","run_in_background":True})
+    job=extract(r,"jobid") or extract(r,"job_id")
+    if job is not None:waitjob(job)
+    m2=MCP([os.environ["RCLONE_MCP_BIN"]],dict(mcpenv,RCLONE_READ_ONLY="true"))
+    try:
+        ok,r=m2.call("operations_list",{"fs":str(outside),"remote":""})
+        finding("read_only_mode_not_path_isolation",ok and has(r,"nonsecret-canary.txt"))
+        if job is not None:
+            ok,r=m2.call("job_status",{"jobid":job})
+            finding("shared_rc_job_result_visible_to_second_client",ok and has(r,"nonsecret-canary.txt"))
+    finally:m2.close()
+    # Real S3 protocol with generated fixture access/secret keys, not AWS.
+    store=tmp/"s3-store";store.mkdir();(store/"fixture-bucket").mkdir()
+    sport=port();access="fixture"+secrets.token_hex(8);secret=secrets.token_hex(24)
+    s3env=dict(env,RCLONE_AUTH_KEY='"'+access+','+secret+'"')
+    s3proc=sp.Popen(["rclone","serve","s3",str(store),"--addr","127.0.0.1:"+str(sport)],env=s3env,stdout=sp.DEVNULL,stderr=sp.DEVNULL,start_new_session=True)
+    ready(sport,s3proc)
+    endpoint="http://127.0.0.1:"+str(sport)
+    check("s3_anonymous_denied",http_status(endpoint) in (401,403))
+    # Named remote credentials only in temporary config. RC dynamic inline
+    # config is not needed for this fixture.
+    with config.open("a") as f:
+        f.write("\n[s3fixture]\ntype = s3\nprovider = Rclone\nendpoint = "+endpoint+"\naccess_key_id = "+access+"\nsecret_access_key = "+secret+"\nuse_multipart_uploads = false\n")
+        f.write("\n[s3bad]\ntype = s3\nprovider = Rclone\nendpoint = "+endpoint+"\naccess_key_id = "+access+"\nsecret_access_key = incorrectfixturekey\nuse_multipart_uploads = false\n")
+    # Use native config reload through a new RC process only if the existing
+    # daemon cannot see the new remotes. Prefer native config/env at startup.
+    # Inline fs is tested with the exact fixture endpoint and ephemeral keys
+    # already held inside the worker, never included in the receipt.
+    spec={"type":"s3","provider":"Rclone","endpoint":endpoint,"access_key_id":access,"secret_access_key":secret,"use_multipart_uploads":"false","_root":"fixture-bucket"}
+    bad=dict(spec,secret_access_key="incorrectfixturekey")
+    ok,r=m.call("operations_list",{"fs":bad,"remote":""})
+    check("s3_invalid_signature_denied",not ok)
+    ok,r=m.call("operations_copyfile",{"srcFs":str(source),"srcRemote":"payload.bin","dstFs":spec,"dstRemote":"payload.bin"})
+    actual=store/"fixture-bucket"/"payload.bin"
+    check("s3_actual_protocol_copy_verified",ok and actual.exists() and hashlib.sha256(actual.read_bytes()).hexdigest()==hashlib.sha256((source/"payload.bin").read_bytes()).hexdigest())
+    ok,r=m.call("operations_copyfile",{"srcFs":spec,"srcRemote":"payload.bin","dstFs":"fixture:","dstRemote":"s3-roundtrip.bin"})
+    check("s3_to_sftp_roundtrip_verified",ok and remote_hash("s3-roundtrip.bin")==hashlib.sha256((source/"payload.bin").read_bytes()).hexdigest())
 
 def http_status(url,token=None):
     req=urllib.request.Request(url,headers={"Authorization":"Bearer "+token} if token else {})
@@ -248,6 +349,29 @@ def remote_shell_test():
     ok,r=m.call("ssh_connect",{"id":"fixture","spec":spec});check("pinned_host_key_authenticated",ok)
     if not ok:raise RuntimeError("connect failed")
     ok,r=m.call("ssh_exec",{"session_id":"fixture","command":"id -un"});check("native_remote_identity",ok and has(r,"mcpfixture"))
+    receipt["security_findings"]=[]
+    ok,r=m.call("ssh_connect",{"id":"wrong-key","spec":dict(spec,auth={"key_path":str(badkey)})});check("remote_shell_wrong_user_key_rejected",not ok)
+    ok,r=m.call("ssh_exec",{"session_id":"fixture","command":"id -u; test ! -w /etc/passwd && printf NONROOT"});check("remote_fixture_nonroot",ok and has(r,"NONROOT"))
+    ok,r=m.call("ssh_file_write",{"session_id":"fixture","path":"sftp-witness.txt","data":"mcp-sftp-roundtrip"});check("mcp_sftp_write",ok)
+    ok,r=m.call("ssh_file_read",{"session_id":"fixture","path":"sftp-witness.txt"});check("mcp_sftp_read",ok and has(r,"mcp-sftp-roundtrip"))
+    check("mcp_sftp_independent_readback",run(*sshbase,"cat sftp-witness.txt")=="mcp-sftp-roundtrip")
+    # Key revocation denies new native connections but doesn't revoke an
+    # existing authenticated channel. Measure the limitation, not a bypass.
+    authfile="/home/mcpfixture/.ssh/authorized_keys"
+    run("sudo","mv",authfile,authfile+".saved")
+    try:
+        ok,r=m.call("ssh_connect",{"id":"revoked","spec":spec});check("revoked_key_new_session_denied",not ok)
+        ok,r=m.call("ssh_exec",{"session_id":"fixture","command":"printf EXISTING_SESSION"})
+        receipt["security_findings"].append({"name":"key_revocation_does_not_end_existing_session","observed":ok and has(r,"EXISTING_SESSION")});save()
+    finally:run("sudo","mv",authfile+".saved",authfile)
+    # A second client on the same daemon token must be treated as the same
+    # privilege domain. No production multi-principal claim.
+    second=MCP(args,daemon_env)
+    try:
+        ok,r=second.call("ssh_info",{"id":"fixture"})
+        receipt["security_findings"].append({"name":"same_daemon_token_clients_share_session_namespace","observed":ok});save()
+    finally:second.close()
+
     shell={"session_id":"fixture","shell_id":"terminal"}
     ok,r=m.call("ssh_shell_open",dict(shell,rows=24,cols=80,term="xterm"));check("interactive_shell_open",ok)
     if not ok:raise RuntimeError("shell open failed")
@@ -307,6 +431,25 @@ def remote_shell_test():
         time.sleep(.25)
     check("mosh_actual_remote_shell",witness=="mosh-server",{"native_parent_is_mosh_server":witness=="mosh-server"})
     if witness=="mosh-server":
+        # Inject a bounded fault on the specific loopback UDP port only.
+        # Always restore the runner's rule; never affect external traffic.
+        rule=["OUTPUT","-o","lo","-p","udp","--dport",str(udpport),"-j","DROP"]
+        applied=False
+        try:
+            run("sudo","iptables","-I",*rule);applied=True
+            check("mosh_udp_fault_installed",sp.run(["sudo","iptables","-C",*rule],capture_output=True).returncode==0)
+            ok,r=write("printf RECOVERED > ~/mosh-recovery.txt\n");check("mosh_input_queued_during_fault",ok)
+            time.sleep(3)
+            check("fault_prevents_remote_execution",run(*sshbase,"test ! -e ~/mosh-recovery.txt && printf ABSENT")=="ABSENT")
+        finally:
+            if applied:run("sudo","iptables","-D",*rule)
+        recovered=False
+        for i in range(40):
+            try:recovered=run(*sshbase,"cat ~/mosh-recovery.txt")=="RECOVERED"
+            except sp.CalledProcessError:pass
+            if recovered:break
+            time.sleep(.25)
+        check("mosh_recovery_after_udp_restored",recovered)
         write("exit\n");time.sleep(1)
         write("printf '%s%s\\n' MOSH_RETURN_ END\n")
         output=read_until("MOSH_RETURN_END")
@@ -314,8 +457,9 @@ def remote_shell_test():
     ok,r=m.call("ssh_shell_close",shell);check("interactive_shell_closed",ok)
     ok,r=write("printf SHOULD_NOT_RUN\n");check("closed_shell_write_denied",not ok)
     ok,r=m.call("ssh_disconnect",{"id":"fixture"});check("ssh_session_closed",ok)
+    ok,r=m.call("ssh_exec",{"session_id":"fixture","command":"printf CLOSED"});check("disconnected_execution_denied",not ok)
 
-m=rc=sshd=http_proc=None
+m=rc=sshd=http_proc=s3proc=None
 with tempfile.TemporaryDirectory(prefix="mcp-fixture-") as d:
     tmp=P(d);tmp.chmod(0o700);env={k:v for k,v in os.environ.items() if k in ("PATH","HOME","LANG","LC_ALL","GITHUB_SHA","GITHUB_RUN_ID")}
     key=tmp/"client";badkey=tmp/"bad";hostkey=tmp/"host";known=tmp/"known_hosts"
@@ -351,6 +495,10 @@ with tempfile.TemporaryDirectory(prefix="mcp-fixture-") as d:
         check("execution_completed",False,{"class":type(e).__name__,"native_step":receipt.get("native_step"),"phase":receipt.get("phase")})
     finally:
         if m:m.close()
+        if s3proc:
+            try:os.killpg(s3proc.pid,signal.SIGTERM);s3proc.wait(5)
+            except Exception:s3proc.kill();s3proc.wait()
+            check("s3_fixture_stopped",s3proc.poll() is not None)
         if http_proc:
             try:os.killpg(http_proc.pid,signal.SIGTERM);http_proc.wait(5)
             except Exception:http_proc.kill();http_proc.wait()
