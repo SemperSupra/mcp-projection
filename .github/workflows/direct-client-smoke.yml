@@ -1,7 +1,7 @@
 name: Direct client smoke workcell
 on:
   pull_request:
-    branches: [main]
+    branches: [main, rdte/direct-client-smoke-r1]
     paths:
       - experiments/direct-client-smoke/**
       - .github/workflows/direct-client-smoke.yml
@@ -9,7 +9,52 @@ on:
 permissions:
   contents: read
 jobs:
+  http-boundary:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: SemperSupra/mcp-projection
+          ref: 9b27ca6bebda2f574cb3198f631ef96092672376
+          path: baseline
+          persist-credentials: false
+      - name: Confirm baseline redirects synthetic bearer (negative control)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          test "$(git -C baseline rev-parse HEAD)" = 9b27ca6bebda2f574cb3198f631ef96092672376
+          cp experiments/direct-client-smoke/test_http_boundary.py baseline/experiments/direct-client-smoke/
+          if (cd baseline/experiments/direct-client-smoke && python3 -m unittest -v test_http_boundary.HTTPBoundary.test_redirect_never_forwards_bearer) > evidence/baseline.txt 2>&1; then
+            echo "Baseline negative control did not reproduce" >&2
+            exit 1
+          fi
+          grep -F 'redirect target must receive no request' evidence/baseline.txt
+      - name: Qualify hardened loopback-only MCP HTTP probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          printf '%s\n' "$GITHUB_SHA" > evidence/checkout.txt
+          sha256sum experiments/direct-client-smoke/cell.py experiments/direct-client-smoke/test_http_boundary.py > evidence/source.sha256
+          (cd experiments/direct-client-smoke && python3 -m unittest -v test_http_boundary) 2>&1 | tee evidence/hardened.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: direct-client-http-boundary-${{ matrix.runner }}
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: warn
   integration:
+    if: github.event_name == 'workflow_dispatch' || github.base_ref == 'main'
     strategy:
       fail-fast: false
       matrix:
