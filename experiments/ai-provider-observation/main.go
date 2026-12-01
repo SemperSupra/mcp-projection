@@ -49,6 +49,7 @@ func lookup(name string) (operation, bool) {
 type result struct {
  Operation string `json:"operation"`
  Status string `json:"status"`
+ Diagnostic string `json:"diagnostic,omitempty"`
  Evidence string `json:"evidence"`
  ObservedAt string `json:"observed_at"`
  SourceSHA string `json:"source_sha,omitempty"`
@@ -77,7 +78,89 @@ func base(name, status, evidence string) result {
  SourceSHA:os.Getenv("QUALIFICATION_SHA"), RunID:os.Getenv("GITHUB_RUN_ID")}
 }
 
-var idPattern = regexp.MustCompile(`^[A-Za-z0-9._:/-]{1,200}$`)
+// Model identifiers are opaque observation strings, not URL or command input.
+// Printable non-whitespace ASCII admits provider punctuation such as @ and +.
+var idPattern = regexp.MustCompile(`^[!-~]{1,512}// Read-only provider metadata adapter. No inference, account mutation, or
+// credential store. Authenticated calls are deliberately not enabled in R1.
+package main
+
+import (
+ "context"
+ "crypto/sha256"
+ "encoding/json"
+ "errors"
+ "fmt"
+ "io"
+ "math/big"
+ "net/http"
+ "os"
+ "regexp"
+ "sort"
+ "strings"
+ "time"
+)
+
+const maxBody = 8 << 20
+
+type operation struct {
+ Name string `json:"operation"`
+ Provider string `json:"provider"`
+ URL string `json:"url"`
+ Auth string `json:"required_auth"`
+ Shape string `json:"response_shape"`
+}
+
+var operations = []operation{
+ {"openrouter.models", "openrouter", "https://openrouter.ai/api/v1/models", "public", "models"},
+ {"openrouter.key", "openrouter", "https://openrouter.ai/api/v1/key", "provider-key", "key"},
+ {"openrouter.credits", "openrouter", "https://openrouter.ai/api/v1/credits", "management-key", "credits"},
+ {"google.models", "google", "https://generativelanguage.googleapis.com/v1beta/models", "gemini-api-key-or-supported-oauth", "models"},
+ {"openai.models", "openai", "https://api.openai.com/v1/models", "project-key", "models"},
+ {"openai.projects", "openai", "https://api.openai.com/v1/organization/projects", "admin-key", "projects"},
+ {"deepseek.models", "deepseek", "https://api.deepseek.com/models", "provider-key", "models"},
+ {"deepseek.balance", "deepseek", "https://api.deepseek.com/user/balance", "provider-key", "balance"},
+}
+
+func lookup(name string) (operation, bool) {
+ for _, o := range operations {
+  if o.Name == name { return o, true }
+ }
+ return operation{}, false
+}
+
+type result struct {
+ Operation string `json:"operation"`
+ Status string `json:"status"`
+ Diagnostic string `json:"diagnostic,omitempty"`
+ Evidence string `json:"evidence"`
+ ObservedAt string `json:"observed_at"`
+ SourceSHA string `json:"source_sha,omitempty"`
+ RunID string `json:"run_id,omitempty"`
+ HTTPStatus int `json:"http_status,omitempty"`
+ SHA256 string `json:"response_sha256,omitempty"`
+ Count *int `json:"record_count,omitempty"`
+ More *bool `json:"more_pages_reported,omitempty"`
+ Models []model `json:"models,omitempty"`
+ QuoteCounts map[string]int `json:"catalog_quote_counts,omitempty"`
+ Amounts map[string]string `json:"observed_amounts,omitempty"`
+ Flags map[string]bool `json:"observed_flags,omitempty"`
+ AccountAccess bool `json:"account_access"`
+ InferenceExecuted bool `json:"inference_executed"`
+ SpendAuthorized bool `json:"spend_authorized"`
+}
+
+type model struct {
+ ID string `json:"id"`
+ CatalogQuote string `json:"catalog_quote"`
+}
+
+func base(name, status, evidence string) result {
+ return result{Operation:name, Status:status, Evidence:evidence,
+ ObservedAt:time.Now().UTC().Format(time.RFC3339),
+ SourceSHA:os.Getenv("QUALIFICATION_SHA"), RunID:os.Getenv("GITHUB_RUN_ID")}
+}
+
+)
 var decimalPattern = regexp.MustCompile(`^[0-9]{1,32}(\.[0-9]{1,32})?$`)
 
 func money(v any) (string, bool) {
@@ -159,6 +242,7 @@ func readJSON(dec *json.Decoder, depth int) (any,error) {
 
 func normalize(o operation, body []byte, evidence string) result {
  r:=base(o.Name,"INVALID_RESPONSE",evidence)
+ r.Diagnostic="SCHEMA_MISMATCH"
  if len(body)>maxBody { r.Status="BODY_LIMIT"; return r }
  // Include a digest only for actual public response or synthetic fixture,
  // not for an operator-supplied private account export.
@@ -167,28 +251,28 @@ func normalize(o operation, body []byte, evidence string) result {
  }
  dec:=json.NewDecoder(strings.NewReader(string(body))); dec.UseNumber()
  raw,err:=readJSON(dec,0)
- if err!=nil { return r }
- if _,err=dec.Token(); err!=io.EOF { return r }
+ if err!=nil { r.Diagnostic="JSON_INVALID"; if err.Error()=="duplicate key" {r.Diagnostic="JSON_DUPLICATE_KEY"}; if err.Error()=="response item limit" {r.Diagnostic="ITEM_LIMIT"}; return r }
+ if _,err=dec.Token(); err!=io.EOF {r.Diagnostic="JSON_TRAILING_DATA"; return r}
  obj,ok:=raw.(map[string]any)
- if !ok { return r }
- if _, exists:=obj["error"]; exists { return r }
+ if !ok {r.Diagnostic="ROOT_NOT_OBJECT"; return r}
+ if _, exists:=obj["error"]; exists {r.Diagnostic="PROVIDER_ERROR_ENVELOPE"; return r}
  if o.Shape=="models" || o.Shape=="projects" {
   key,idKey:="data","id"
   if o.Provider=="google" { key,idKey="models","name" }
-  arr,ok:=obj[key].([]any); if !ok { return r }
+  arr,ok:=obj[key].([]any); if !ok { r.Diagnostic="LIST_FIELD_MISSING_OR_WRONG_TYPE"; return r }
   more:=false
   if v, exists:=obj["nextPageToken"]; exists {
-   p,ok:=v.(string); if !ok {return r}; more=p!=""
+   p,ok:=v.(string); if !ok {r.Diagnostic="PAGINATION_TYPE";return r}; more=p!=""
   }
   if v,exists:=obj["has_more"];exists {
-   b,ok:=v.(bool); if !ok {return r}; more=more||b
+   b,ok:=v.(bool); if !ok {r.Diagnostic="PAGINATION_TYPE";return r}; more=more||b
   }
   seen:=map[string]bool{}
   models:=[]model{}
   quotes:=map[string]int{}
   for _,item:=range arr {
-   m,ok:=item.(map[string]any); if !ok {return r}
-   id,ok:=m[idKey].(string); if !ok || !idPattern.MatchString(id) || seen[id] {return r}
+   m,ok:=item.(map[string]any); if !ok {r.Diagnostic="RECORD_NOT_OBJECT";return r}
+   id,ok:=m[idKey].(string); if !ok || !idPattern.MatchString(id) {r.Diagnostic="INVALID_OPAQUE_ID";return r}; if seen[id] {r.Diagnostic="DUPLICATE_ID";return r}
    seen[id]=true
    q:="UNKNOWN"
    if o.Provider=="openrouter" && o.Shape=="models" {q=quote(m["pricing"])}
@@ -200,7 +284,7 @@ func normalize(o operation, body []byte, evidence string) result {
   sort.Slice(models,func(i,j int)bool{return models[i].ID<models[j].ID})
   count:=len(arr); r.Count=&count; r.More=&more; r.Models=models
   if o.Shape=="models" {r.QuoteCounts=quotes}
-  r.Status="OBSERVED_PAGE_ONLY"
+  r.Diagnostic="";r.Status="OBSERVED_PAGE_ONLY"
   return r
  }
  amounts:=map[string]string{}
@@ -236,7 +320,7 @@ func normalize(o operation, body []byte, evidence string) result {
   }
  default:return r
  }
- r.Amounts=amounts;r.Flags=flags;r.Status="OBSERVED_METADATA_ONLY";return r
+ r.Amounts=amounts;r.Flags=flags;r.Diagnostic="";r.Status="OBSERVED_METADATA_ONLY";return r
 }
 
 func httpClass(code int) string {
