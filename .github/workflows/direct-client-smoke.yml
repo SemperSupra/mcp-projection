@@ -55,7 +55,7 @@ jobs:
             if test -f "$cell/cell.json"; then
               python3 "$script" stop "$cell"
               if test "$?" != 0; then rc=1; fi
-              for f in probe.json native.jsonl cleanup.json; do
+              for f in probe.json native.jsonl cleanup.json startup.json; do
                 if test -f "$cell/$f"; then cp "$cell/$f" "evidence/$f"; fi
               done
               rm -rf "$cell"
