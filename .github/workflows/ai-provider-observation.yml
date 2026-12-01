@@ -1,0 +1,82 @@
+name: AI provider read-only qualification
+on:
+  pull_request:
+    paths:
+      - 'experiments/ai-provider-observation/**'
+      - '.github/workflows/ai-provider-observation.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ai-provider-observation-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  qualify:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'qualification/ai-provider-observation-r1'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    env:
+      GOTOOLCHAIN: local
+      GOPROXY: 'off'
+      GOSUMDB: 'off'
+      QUALIFICATION_SHA: ${{ github.event.pull_request.head.sha }}
+    defaults:
+      run:
+        working-directory: experiments/ai-provider-observation
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Native build and synthetic tests
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$QUALIFICATION_SHA"
+          go version
+          go vet ./...
+          go test -count=1 -json ./... > "$RUNNER_TEMP/tests.jsonl"
+          go build -trimpath -o "$RUNNER_TEMP/provider-meta" .
+          "$RUNNER_TEMP/provider-meta" describe > "$RUNNER_TEMP/operations.json"
+          python3 - <<'PY'
+          import json, os, pathlib, platform, hashlib
+          p=pathlib.Path(os.environ["RUNNER_TEMP"])
+          events=[json.loads(line) for line in (p/"tests.jsonl").read_text().splitlines()]
+          tests=[e for e in events if e.get("Action")=="pass" and e.get("Test")]
+          report={"source_sha":os.environ["QUALIFICATION_SHA"],"run_id":os.environ["GITHUB_RUN_ID"],
+          "architecture":platform.machine(),"passed_tests":sorted(e["Test"] for e in tests),
+          "binary_sha256":hashlib.sha256((p/"provider-meta").read_bytes()).hexdigest(),
+          "scope":"synthetic-only","account_access":False,"inference_executed":False}
+          (p/"receipt.json").write_text(json.dumps(report,indent=2)+"\n")
+          print("Passed named tests:",len(tests))
+          PY
+      - name: One public catalog observation (no account access)
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          set -euo pipefail
+          rc=0
+          "$RUNNER_TEMP/provider-meta" public openrouter.models > "$RUNNER_TEMP/catalog.json" || rc=$?
+          test "$rc" = 0 || test "$rc" = 3
+          python3 - <<'PY'
+          import json,os,pathlib
+          p=pathlib.Path(os.environ["RUNNER_TEMP"])/"catalog.json"
+          j=json.loads(p.read_text())
+          assert j["account_access"] is False and j["inference_executed"] is False and j["spend_authorized"] is False
+          assert j["source_sha"]==os.environ["QUALIFICATION_SHA"] and j["run_id"]==os.environ["GITHUB_RUN_ID"]
+          j.pop("models",None)
+          p.write_text(json.dumps(j,indent=2)+"\n")
+          print("Public catalog observation:",j["status"],j.get("record_count"))
+          PY
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: ai-provider-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/receipt.json
+            ${{ runner.temp }}/operations.json
+            ${{ runner.temp }}/tests.jsonl
+            ${{ runner.temp }}/catalog.json
+          retention-days: 3
+          if-no-files-found: error
