@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Disposable loopback candidate qualification. No production credentials."""
-import os, sys, json, subprocess as sp, tempfile, pathlib, hashlib, time, secrets, socket, select, re, signal, base64, urllib.request, urllib.error
+import os, sys, json, subprocess as sp, tempfile, pathlib, hashlib, time, secrets, socket, select, re, signal, base64, urllib.request, urllib.error, shlex, shutil
 P=pathlib.Path
 lane=sys.argv[1]
 out=P(sys.argv[2]);out.mkdir(parents=True,exist_ok=True)
@@ -14,7 +14,12 @@ def check(name,condition,detail=None):
     if detail is not None:item["detail"]=detail
     receipt["checks"].append(item);save();print(name, "PASS" if condition else "FAIL",flush=True)
     return bool(condition)
-def run(*a,**kw): return sp.run(a,check=True,text=True,capture_output=True,timeout=60,**kw).stdout.strip()
+def run(*a,**kw):
+    # Capture only the native executable class, never argv containing credentials.
+    label=(str(a[1]) if len(a)>1 and a[0]=="sudo" else str(a[0]))
+    receipt["native_step"]=P(label).name
+    save()
+    return sp.run(a,check=True,text=True,capture_output=True,timeout=90,**kw).stdout.strip()
 def port():
     with socket.socket() as s:s.bind(("127.0.0.1",0));return s.getsockname()[1]
 def ready(p,proc):
@@ -270,6 +275,42 @@ def remote_shell_test():
     m=MCP(args,daemon_env)
     write("printf '%s|%s\\n' \"$PWD\" \"$RDTE_STATE\"; printf '%s%s\\n' REATTACH_ END\n")
     output=read_until("REATTACH_END");check("pty_reattach_state_preserved","/rdte|fixture-state" in output)
+    # Native Mosh inside the actual MCP-controlled PTY. Use only a copied
+    # disposable fixture key and a loopback-only server; never real credentials.
+    receipt["phase"]="mosh_fixture_install";save()
+    if not shutil.which("mosh"):
+        run("sudo","apt-get","update","-qq")
+        run("sudo","apt-get","install","-y","--no-install-recommends","mosh")
+    receipt["versions"]["mosh"]=run("mosh","--version").splitlines()[0]
+    receipt["phase"]="mosh_fixture_connection";save()
+    nested_key="/home/mcpfixture/.ssh/mosh-test-key"
+    nested_known="/home/mcpfixture/.ssh/mosh-test-known"
+    run("sudo","install","-m","600","-o","mcpfixture",str(key),nested_key)
+    run("sudo","install","-m","600","-o","mcpfixture",str(known),nested_known)
+    # Bind UDP to loopback via the SSH connection; no externally accessible endpoint.
+    with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as udp:
+        udp.bind(("127.0.0.1",0));udpport=udp.getsockname()[1]
+    sshcmd=f"ssh -p {sshport} -i {nested_key} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={nested_known}"
+    moshcmd="LC_ALL=C.UTF-8 mosh --no-init --bind-server=ssh --port="+str(udpport)+" --ssh="+shlex.quote(sshcmd)+" mcpfixture@127.0.0.1"
+    ok,r=write(moshcmd+"\n");check("mosh_command_sent_over_mcp",ok)
+    # Wait for the nested terminal to start; no blind replay of input.
+    for i in range(20):
+        time.sleep(.25)
+        ok,r=m.call("ssh_shell_read",dict(shell,timeout_ms=250))
+        if has(r,"mcpfixture@"):break
+    ok,r=write("if test -t 0; then ps -o comm= -p \"$PPID\" > ~/mosh-witness.txt; fi\n")
+    witness=""
+    for i in range(30):
+        try:witness=run(*sshbase,"cat ~/mosh-witness.txt").strip()
+        except sp.CalledProcessError:time.sleep(.25);continue
+        if witness:break
+        time.sleep(.25)
+    check("mosh_actual_remote_shell",witness=="mosh-server",{"native_parent_is_mosh_server":witness=="mosh-server"})
+    if witness=="mosh-server":
+        write("exit\n");time.sleep(1)
+        write("printf '%s%s\\n' MOSH_RETURN_ END\n")
+        output=read_until("MOSH_RETURN_END")
+        check("mosh_exit_returns_to_outer_pty","MOSH_RETURN_END" in output)
     ok,r=m.call("ssh_shell_close",shell);check("interactive_shell_closed",ok)
     ok,r=write("printf SHOULD_NOT_RUN\n");check("closed_shell_write_denied",not ok)
     ok,r=m.call("ssh_disconnect",{"id":"fixture"});check("ssh_session_closed",ok)
@@ -279,8 +320,10 @@ with tempfile.TemporaryDirectory(prefix="mcp-fixture-") as d:
     tmp=P(d);tmp.chmod(0o700);env={k:v for k,v in os.environ.items() if k in ("PATH","HOME","LANG","LC_ALL","GITHUB_SHA","GITHUB_RUN_ID")}
     key=tmp/"client";badkey=tmp/"bad";hostkey=tmp/"host";known=tmp/"known_hosts"
     try:
+        receipt["phase"]="fixture_key_generation";save()
         for k in (key,badkey,hostkey):run("ssh-keygen","-q","-t","ed25519","-N","","-f",str(k))
         sshport=port()
+        receipt["phase"]="fixture_account_setup";save()
         run("sudo","useradd","-m","-s","/bin/bash","mcpfixture")
         # Unlock account with a random password hash; password auth remains disabled.
         pw_hash=run("openssl","passwd","-6",secrets.token_hex(24))
@@ -292,17 +335,20 @@ with tempfile.TemporaryDirectory(prefix="mcp-fixture-") as d:
         cfg=tmp/"sshd_config"
         cfg.write_text(f"Port {sshport}\nListenAddress 127.0.0.1\nHostKey {hostkey}\nPidFile {tmp}/sshd.pid\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin no\nPubkeyAuthentication yes\nAuthenticationMethods publickey\nAllowUsers mcpfixture\nDisableForwarding yes\nUsePAM no\nSubsystem sftp internal-sftp\n")
         known.write_text(f"[127.0.0.1]:{sshport} "+P(str(hostkey)+".pub").read_text())
+        receipt["phase"]="fixture_sshd_start";save()
         sshd=sp.Popen(["sudo","/usr/sbin/sshd","-D","-e","-f",str(cfg)],stdout=sp.DEVNULL,stderr=sp.DEVNULL,start_new_session=True)
         ready(sshport,sshd)
         sshbase=["ssh","-i",str(key),"-o","IdentitiesOnly=yes","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes","-o","UserKnownHostsFile="+str(known),"-p",str(sshport),"mcpfixture@127.0.0.1"]
+        receipt["phase"]="fixture_native_auth";save()
         check("native_ssh_fixture",run(*sshbase,"id -un")=="mcpfixture")
+        receipt["phase"]="candidate_exercise";save()
         if lane=="ssh":ssh_test()
         elif lane=="rclone":rclone_test()
         elif lane=="remote-shell":remote_shell_test()
         else:raise RuntimeError("invalid lane")
     except Exception as e:
         # Keep exception class only: never emit command arguments or credential-bearing errors.
-        check("execution_completed",False,type(e).__name__)
+        check("execution_completed",False,{"class":type(e).__name__,"native_step":receipt.get("native_step"),"phase":receipt.get("phase")})
     finally:
         if m:m.close()
         if http_proc:
