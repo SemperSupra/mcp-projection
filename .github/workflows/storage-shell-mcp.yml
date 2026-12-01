@@ -1,7 +1,7 @@
 name: Storage and SSH MCP candidate qualification
 on:
-  push:
-    branches: [rdte/storage-shell-mcp-r1]
+  pull_request:
+    branches: [main]
     paths:
       - experiments/storage-shell-mcp/**
       - .github/workflows/storage-shell-mcp.yml
