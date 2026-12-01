@@ -68,7 +68,7 @@ class MCP:
             content="\n".join(texts)
             try:content=json.loads(content)
             except (TypeError,ValueError):pass
-        return not ("error" in r or obj.get("isError") or (isinstance(content,dict) and content.get("success") is False)),content
+        return not ("error" in r or obj.get("isError") or (name!="job_status" and isinstance(content,dict) and content.get("success") is False)),content
     def close(self):
         try:self.p.stdin.close();self.p.wait(3)
         except Exception:
@@ -219,11 +219,15 @@ def rclone_resilience(mcpenv,source,rcurl,auth,config):
         check("throttled_async_job_started",ok and jid is not None)
         if jid is None:raise RuntimeError("no job id")
         ok,r=m.call("job_status",{"jobid":jid})
-        check("job_observed_in_flight",ok and extract(r,"finished") is False)
+        native=http_json(rcurl+"/job/status",auth,{"jobid":jid})
+        state={"mcp_response_ok":ok,"mcp_finished":extract(r,"finished"),"mcp_success":extract(r,"success"),"native_finished":native.get("finished"),"native_success":native.get("success"),"native_id_matches":native.get("id")==jid}
+        check("job_observed_in_flight",ok and extract(r,"finished") is False and native.get("finished") is False and native.get("id")==jid,state)
         m.close();m=None
         m=MCP([os.environ["RCLONE_MCP_BIN"]],mcpenv)
         ok,r=m.call("job_status",{"jobid":jid})
-        check("job_visible_after_client_restart",ok and extract(r,"id") in (None,jid))
+        native=http_json(rcurl+"/job/status",auth,{"jobid":jid})
+        state={"mcp_response_ok":ok,"mcp_finished":extract(r,"finished"),"mcp_success":extract(r,"success"),"native_finished":native.get("finished"),"native_success":native.get("success"),"native_id_matches":native.get("id")==jid}
+        check("job_visible_after_client_restart",ok and extract(r,"finished") is False and native.get("finished") is False and native.get("id")==jid and extract(r,"id") in (None,jid),state)
         ok,r=m.call("job_stop",{"jobid":jid})
         terminal=waitjob(jid)
         check("cancel_terminal_failure",ok and extract(terminal,"finished") is True and extract(terminal,"success") is False)
