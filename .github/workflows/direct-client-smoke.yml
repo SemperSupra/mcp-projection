@@ -1,7 +1,7 @@
 name: Direct client smoke workcell
 on:
   pull_request:
-    branches: [main, rdte/direct-client-smoke-r1]
+    branches: [main]
     paths:
       - experiments/direct-client-smoke/**
       - .github/workflows/direct-client-smoke.yml
@@ -54,7 +54,6 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
   integration:
-    if: github.event_name == 'workflow_dispatch' || github.base_ref == 'main'
     strategy:
       fail-fast: false
       matrix:
