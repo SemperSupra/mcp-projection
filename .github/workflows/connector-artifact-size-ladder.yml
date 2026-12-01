@@ -1,0 +1,30 @@
+name: Synthetic connector artifact size ladder
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - experiments/connector-artifact-size-ladder/**
+      - .github/workflows/connector-artifact-size-ladder.yml
+permissions:
+  contents: read
+jobs:
+  generate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        bytes: [65536, 1048576, 8388608]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Generate exact deterministic public fixture
+        run: python3 experiments/connector-artifact-size-ladder/generate.py --bytes ${{ matrix.bytes }} --output fixture
+      - uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-custody-${{ matrix.bytes }}
+          path: fixture/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
