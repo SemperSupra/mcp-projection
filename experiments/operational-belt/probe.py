@@ -94,13 +94,13 @@ def invoke(method,index,token=None,session=None,params=None):
     except urllib.error.HTTPError as error:
         return error.code,{},session
 
-def health():
+def health(details=False):
     counts={}
     for role,port in (("github",39101),("openrouter",39102)):
         with urllib.request.urlopen("http://127.0.0.1:"+str(port)+"/health",timeout=3) as r:
             x=json.load(r)
         assert x["ready"] is True and x["role"]==role
-        counts[role]=x["calls"]
+        counts[role]=({"calls":x["calls"],"rejects":x.get("rejects",0),"last_reject":x.get("last_reject")} if details else x["calls"])
     return counts
 
 def denied(status,body):
@@ -141,10 +141,12 @@ def test(phase,output):
             check(name+"-cross-tool-denied",denied(status,body),{"http":status})
             status,body,session=invoke("tools/call",6,tok,session,{"name":expected,"arguments":{}})
             result=body.get("result",{})
-            detail={}
+            detail={"gateway_http":status,"result_present":"result" in body,
+                    "rpc_error_code":body.get("error",{}).get("code") if isinstance(body.get("error"),dict) else None,
+                    "is_error":result.get("isError"),"upstreams":health(details=True)}
             try:
                 payload=json.loads(result["content"][0]["text"])
-                detail={k:payload[k] for k in ("status","http_status","provider","record_count","repository") if k in payload}
+                detail.update({k:payload[k] for k in ("status","http_status","provider","record_count","repository") if k in payload})
             except (KeyError,IndexError,TypeError,ValueError):
                 payload={}
             check(name+"-actual-provider-read",status==200 and not result.get("isError",True)
