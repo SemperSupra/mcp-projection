@@ -1,0 +1,65 @@
+name: Public synthetic external wake qualification
+on:
+  pull_request:
+    paths:
+      - 'experiments/external-wake/**'
+      - '.github/workflows/external-wake-qualification.yml'
+permissions:
+  contents: read
+concurrency:
+  group: external-wake-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  calendar:
+    name: Calendar reference (${{ matrix.os }})
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'qualification/external-wake-r1-20261201'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 3
+    env:
+      QUALIFICATION_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Native calendar and finite reference tests
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$QUALIFICATION_SHA"
+          systemd-analyze --version
+          python3 experiments/external-wake/calendar_probe.py "$RUNNER_TEMP/calendar-receipt.json"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: calendar-${{ matrix.os }}
+          path: ${{ runner.temp }}/calendar-receipt.json
+          retention-days: 3
+          if-no-files-found: error
+  timed-wake:
+    name: Native transient timer effect and recovery
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'qualification/external-wake-r1-20261201'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    env:
+      QUALIFICATION_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Actual native one-shot wake, repeat and conflict
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$QUALIFICATION_SHA"
+          test "$(ps -p 1 -o comm= | xargs)" = systemd
+          systemd-run --version
+          python3 experiments/external-wake/timed_probe.py "$RUNNER_TEMP/wake-receipt.json"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: native-wake
+          path: ${{ runner.temp }}/wake-receipt.json
+          retention-days: 3
+          if-no-files-found: error
