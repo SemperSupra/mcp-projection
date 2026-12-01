@@ -1,0 +1,47 @@
+name: Initial public-read Tool Belt integration
+on:
+  pull_request:
+    paths:
+      - 'experiments/operational-belt/**'
+      - '.github/workflows/operational-belt.yml'
+permissions:
+  contents: read
+concurrency:
+  group: operational-belt-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  qualify:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'qualification/operational-belt-r1'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    env:
+      QUALIFICATION_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: e3a77ac1735ae9f2e30a8e068d06b4309c60c441
+          path: provider-source
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: SemperSupra/agent-dispatch
+          ref: ea198e844e6989fc1a9bea77ab6367725d34ac9a
+          path: prior-auth
+          persist-credentials: false
+      - name: Native integrated gateway and two public metadata upstreams
+        run: bash experiments/operational-belt/run-cell.sh
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: operational-belt-${{ matrix.os }}
+          path: ${{ runner.temp }}/belt-receipts/*.json
+          retention-days: 3
+          if-no-files-found: error
