@@ -1,0 +1,59 @@
+name: Elevated session isolation qualification
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - experiments/elevated-session-isolation/**
+      - .github/workflows/elevated-session-isolation.yml
+permissions:
+  contents: read
+jobs:
+  isolate:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: SemperSupra/mcp-projection
+          ref: 02ec94f249d1c1a8181813f6519b7b91db5ab2ca
+          path: qualified
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Build exact selected MCP candidate and reuse qualified fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence "$RUNNER_TEMP/elevated-bin"
+          test "$(git -C qualified rev-parse HEAD)" = 02ec94f249d1c1a8181813f6519b7b91db5ab2ca
+          rev=e2e35f639e29c9fa152ee0abf1e1bfeb6b6dd5f5
+          GOBIN="$RUNNER_TEMP/elevated-bin" go install "github.com/jaenster/remote-shell-mcp/cmd/remote-shell-mcp@$rev"
+          GOBIN="$RUNNER_TEMP/elevated-bin" go install "github.com/jaenster/remote-shell-mcp/cmd/remote-shell-mcpd@$rev"
+          go version -m "$RUNNER_TEMP/elevated-bin/remote-shell-mcp" > evidence/module.txt
+          sha256sum "$RUNNER_TEMP/elevated-bin/remote-shell-mcp" "$RUNNER_TEMP/elevated-bin/remote-shell-mcpd" > evidence/binaries.sha256
+          docker build --pull -t toolbelt-elevation:rdte -f qualified/experiments/elevated-terminal/Dockerfile qualified
+          docker image inspect toolbelt-elevation:rdte --format '{{.Id}} {{.Architecture}}' > evidence/fixture-image.txt
+      - name: Verify isolation, independent witness and scoped lease termination
+        shell: bash
+        run: |
+          set -euo pipefail
+          export REMOTE_SHELL_BIN="$RUNNER_TEMP/elevated-bin/remote-shell-mcp"
+          export REMOTE_SHELL_DAEMON="$RUNNER_TEMP/elevated-bin/remote-shell-mcpd"
+          sha256sum experiments/elevated-session-isolation/probe.py qualified/experiments/elevated-terminal/{linux_probe.py,Dockerfile} > evidence/source.sha256
+          python3 experiments/elevated-session-isolation/probe.py evidence qualified/experiments/elevated-terminal/linux_probe.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: elevated-session-isolation-${{ matrix.runner }}
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: warn
