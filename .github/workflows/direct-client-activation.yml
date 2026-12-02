@@ -26,8 +26,8 @@ jobs:
           set -euo pipefail
           mkdir -p evidence
           printf '%s\n' "$GITHUB_SHA" > evidence/checkout.txt
-          sha256sum experiments/direct-client-activation/{activate,verify_client_witness,test_activate_witness_capture,test_verify_client_witness}.py > evidence/source.sha256
-          (cd experiments/direct-client-activation && python3 -m unittest -v test_activate_witness_capture test_verify_client_witness) 2>&1 | tee evidence/unit-tests.txt
+          sha256sum experiments/direct-client-activation/{activate,verify_client_witness,test_activate_witness_capture,test_verify_client_witness,test_cell_cleanup}.py experiments/direct-client-smoke/cell.py > evidence/source.sha256
+          (cd experiments/direct-client-activation && python3 -m unittest -v test_activate_witness_capture test_verify_client_witness test_cell_cleanup) 2>&1 | tee evidence/unit-tests.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
