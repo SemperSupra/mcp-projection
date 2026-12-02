@@ -1,0 +1,58 @@
+name: Elevated session compartment qualification
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - experiments/elevated-session-isolation/**
+      - .github/workflows/elevated-session-isolation.yml
+permissions:
+  contents: read
+jobs:
+  isolation:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: SemperSupra/mcp-projection
+          ref: 02ec94f249d1c1a8181813f6519b7b91db5ab2ca
+          path: qualified
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Materialize exact prior fixture and native shell implementation
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence "$RUNNER_TEMP/controller-build"
+          test "$(git -C qualified rev-parse HEAD)" = 02ec94f249d1c1a8181813f6519b7b91db5ab2ca
+          rev=e2e35f639e29c9fa152ee0abf1e1bfeb6b6dd5f5
+          CGO_ENABLED=0 GOBIN="$RUNNER_TEMP/controller-build" go install "github.com/jaenster/remote-shell-mcp/cmd/remote-shell-mcp@$rev"
+          CGO_ENABLED=0 GOBIN="$RUNNER_TEMP/controller-build" go install "github.com/jaenster/remote-shell-mcp/cmd/remote-shell-mcpd@$rev"
+          go version -m "$RUNNER_TEMP/controller-build/remote-shell-mcp" > evidence/module.txt
+          sha256sum "$RUNNER_TEMP/controller-build/remote-shell-mcp" "$RUNNER_TEMP/controller-build/remote-shell-mcpd" > evidence/binaries.sha256
+          docker build --pull -t toolbelt-elevation:rdte -f qualified/experiments/elevated-terminal/Dockerfile qualified/experiments/elevated-terminal
+          docker build --pull -t toolbelt-elevated-controller:rdte -f experiments/elevated-session-isolation/Dockerfile "$RUNNER_TEMP/controller-build"
+          docker image inspect toolbelt-elevation:rdte toolbelt-elevated-controller:rdte --format '{{.Id}} {{.Architecture}}' > evidence/images.txt
+      - name: Verify native session compartments, revocation and evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum experiments/elevated-session-isolation/probe.py experiments/elevated-session-isolation/Dockerfile qualified/experiments/elevated-terminal/linux_probe.py qualified/experiments/elevated-terminal/Dockerfile > evidence/source.sha256
+          python3 experiments/elevated-session-isolation/probe.py evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: elevated-session-isolation-${{ matrix.runner }}
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: warn
