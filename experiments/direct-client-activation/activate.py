@@ -164,29 +164,44 @@ def main():
         record["failure_class"]=type(e).__name__
         raise
     finally:
+        primary_error=sys.exc_info()[0] is not None
+        record["cleanup_errors"]=[]
         if live:record["native_final_witness_captured"]=False
-        record["tunnel_process_stopped"]=terminate(proc)
+        record["tunnel_process_stopped"]=False
+        try:record["tunnel_process_stopped"]=terminate(proc) is True
+        except Exception as e:record["cleanup_errors"].append("terminate:"+type(e).__name__)
+        record["fixture_cleanup_verified"]=False
         if root.exists():
             if (root/"cell.json").exists():
-                s=cell.state(root)
-                # Retain minimized native witness, no raw daemon logs/credentials.
-                final_witness=root/"native-final.jsonl"
-                try:
-                    if live and (final_witness.exists() or final_witness.is_symlink()):
-                        raise ValueError("unexpected preexisting final witness")
-                    cell.engine(s,"cp",s["prefix"]+"-fixture:/evidence/direct.jsonl",str(final_witness))
-                    if live:
-                        record["native_final_sha256"]=witness_hash(final_witness)
-                        record["native_final_witness_captured"]=True
-                except (OSError,ValueError,sp.CalledProcessError,sp.TimeoutExpired):pass
+                # Do not capture a final witness while the tunnel may still
+                # be writing. Always attempt owned fixture cleanup separately.
+                if record["tunnel_process_stopped"]:
+                    try:
+                        s=cell.state(root)
+                        final_witness=root/"native-final.jsonl"
+                        if live and (final_witness.exists() or final_witness.is_symlink()):
+                            raise ValueError("unexpected preexisting final witness")
+                        cell.engine(s,"cp",s["prefix"]+"-fixture:/evidence/direct.jsonl",str(final_witness))
+                        if live:
+                            record["native_final_sha256"]=witness_hash(final_witness)
+                            record["native_final_witness_captured"]=True
+                    except Exception as e:record["cleanup_errors"].append("capture:"+type(e).__name__)
                 try:cell.stop(root);record["fixture_cleanup_verified"]=True
-                except Exception:record["fixture_cleanup_verified"]=False
+                except Exception as e:record["cleanup_errors"].append("fixture:"+type(e).__name__)
+            record["profile_cleanup_verified"]=True
             for n in ("activation-profile.yaml","activation-health.url","proxy-info.json","local-control.key"):
-                (root/n).unlink(missing_ok=True)
-            if live and not record["native_final_witness_captured"]:
+                try:(root/n).unlink(missing_ok=True)
+                except OSError:
+                    record["profile_cleanup_verified"]=False
+                    record["cleanup_errors"].append("profile:OSError")
+            if not (record["tunnel_process_stopped"] and record["fixture_cleanup_verified"] and record["profile_cleanup_verified"]):
+                record.setdefault("failure_class","CleanupUnverified")
+            elif live and not record["native_final_witness_captured"]:
                 record.setdefault("failure_class","NativeFinalWitnessUnavailable")
             (root/"activation.json").write_text(json.dumps(record,indent=2)+"\n")
-        if not record["tunnel_process_stopped"] or record.get("fixture_cleanup_verified") is not True:raise RuntimeError("cleanup not verified; reconcile exact state")
-        if live and not record["native_final_witness_captured"] and sys.exc_info()[0] is None:
-            raise RuntimeError("final native witness capture not verified")
+        if not primary_error:
+            if not (record["tunnel_process_stopped"] and record["fixture_cleanup_verified"] and record.get("profile_cleanup_verified") is True):
+                raise RuntimeError("cleanup not verified; reconcile exact state")
+            if live and not record["native_final_witness_captured"]:
+                raise RuntimeError("final native witness capture not verified")
 if __name__=="__main__":main()
