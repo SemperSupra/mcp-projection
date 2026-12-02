@@ -40,7 +40,7 @@ class FinalWitnessCapture(unittest.TestCase):
                 }))
                 return SimpleNamespace(pid=42, poll=lambda: None)
 
-            def probe(*_):
+            def probe(*_, **__):
                 if probe_error is not None:
                     raise probe_error
                 (root / "native.jsonl").write_text("{}\n")
