@@ -150,17 +150,25 @@ def main():
         record["failure_class"]=type(e).__name__
         raise
     finally:
+        if live:record["native_final_witness_captured"]=False
         record["tunnel_process_stopped"]=terminate(proc)
         if root.exists():
             if (root/"cell.json").exists():
                 s=cell.state(root)
                 # Retain minimized native witness, no raw daemon logs/credentials.
-                try:cell.engine(s,"cp",s["prefix"]+"-fixture:/evidence/direct.jsonl",str(root/"native-final.jsonl"))
-                except (sp.CalledProcessError,sp.TimeoutExpired):pass
+                final_witness=root/"native-final.jsonl"
+                try:
+                    cell.engine(s,"cp",s["prefix"]+"-fixture:/evidence/direct.jsonl",str(final_witness))
+                    if live:record["native_final_witness_captured"]=final_witness.is_file()
+                except (OSError,sp.CalledProcessError,sp.TimeoutExpired):pass
                 try:cell.stop(root);record["fixture_cleanup_verified"]=True
                 except Exception:record["fixture_cleanup_verified"]=False
             for n in ("activation-profile.yaml","activation-health.url","proxy-info.json","local-control.key"):
                 (root/n).unlink(missing_ok=True)
+            if live and not record["native_final_witness_captured"]:
+                record.setdefault("failure_class","NativeFinalWitnessUnavailable")
             (root/"activation.json").write_text(json.dumps(record,indent=2)+"\n")
         if not record["tunnel_process_stopped"] or record.get("fixture_cleanup_verified") is not True:raise RuntimeError("cleanup not verified; reconcile exact state")
+        if live and not record["native_final_witness_captured"] and sys.exc_info()[0] is None:
+            raise RuntimeError("final native witness capture not verified")
 if __name__=="__main__":main()
