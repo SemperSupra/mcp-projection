@@ -15,7 +15,8 @@ import activate
 
 
 class FinalWitnessCapture(unittest.TestCase):
-    def run_fixture(self, *, mode="activate-live", copy_behavior="success", probe_error=None):
+    def run_fixture(self, *, mode="activate-live", copy_behavior="success", probe_error=None,
+                    terminate_error=None, stop_error=None):
         with tempfile.TemporaryDirectory() as directory:
             venue = Path(directory)
             root = venue / "state"
@@ -77,13 +78,13 @@ class FinalWitnessCapture(unittest.TestCase):
                     (activate.cell, "engine", {"side_effect": copy}),
                     (activate.sp, "Popen", {"side_effect": launch}),
                     (activate, "invoke_native", {"return_value": SimpleNamespace(returncode=0)}),
-                    (activate, "terminate", {"return_value": True}),
+                    (activate, "terminate", {"return_value": True, "side_effect": terminate_error}),
                 ]:
                     stack.enter_context(patch.object(obj, name, **options))
                 stack.enter_context(patch.object(activate, "time", SimpleNamespace(
                     time=lambda: next(clock), sleep=lambda _: None,
                 )))
-                stop = stack.enter_context(patch.object(activate.cell, "stop"))
+                stop = stack.enter_context(patch.object(activate.cell, "stop", side_effect=stop_error))
                 try:
                     activate.main()
                 except Exception as exc:
@@ -92,7 +93,8 @@ class FinalWitnessCapture(unittest.TestCase):
 
             self.assertFalse((root / "activation-profile.yaml").exists())
             receipt = json.loads((root / "activation.json").read_text())
-            self.assertTrue(receipt["fixture_cleanup_verified"])
+            self.assertIs(receipt["fixture_cleanup_verified"], stop_error is None)
+            self.assertTrue(receipt["profile_cleanup_verified"])
             return receipt, error
 
     def test_live_requires_final_witness(self):
@@ -118,6 +120,29 @@ class FinalWitnessCapture(unittest.TestCase):
         receipt, error = self.run_fixture(copy_behavior="failure", probe_error=original)
         self.assertIs(error, original)
         self.assertEqual(receipt["failure_class"], "ValueError")
+
+    def test_termination_exception_still_cleans_fixture_and_profiles(self):
+        receipt, error = self.run_fixture(terminate_error=OSError("fixture termination"))
+        self.assertIsInstance(error, RuntimeError)
+        self.assertFalse(receipt["tunnel_process_stopped"])
+        self.assertFalse(receipt["native_final_witness_captured"])
+        self.assertTrue(receipt["fixture_cleanup_verified"])
+        self.assertIn("terminate:OSError", receipt["cleanup_errors"])
+        self.assertEqual(receipt["failure_class"], "CleanupUnverified")
+
+    def test_stop_exception_preserves_primary_error(self):
+        primary = ValueError("preflight error")
+        receipt, error = self.run_fixture(probe_error=primary, stop_error=RuntimeError("cleanup failed"))
+        self.assertIs(error, primary)
+        self.assertFalse(receipt["fixture_cleanup_verified"])
+        self.assertEqual(receipt["failure_class"], "ValueError")
+        self.assertIn("fixture:RuntimeError", receipt["cleanup_errors"])
+
+    def test_stop_exception_blocks_success(self):
+        receipt, error = self.run_fixture(stop_error=RuntimeError("cleanup failed"))
+        self.assertIsInstance(error, RuntimeError)
+        self.assertFalse(receipt["fixture_cleanup_verified"])
+        self.assertEqual(receipt["failure_class"], "CleanupUnverified")
 
     def test_local_copy_failure_remains_optional(self):
         receipt, error = self.run_fixture(mode="qualify-local", copy_behavior="failure")
