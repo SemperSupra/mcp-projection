@@ -139,10 +139,13 @@ def main():
             (root/"activation.json").write_text(json.dumps(record,indent=2)+"\n")
             # This is an operator-owned foreground runtime, not a background task.
             while time.time()<s["expires_at"]-5 and proc.poll() is None:time.sleep(.5)
-            if proc.poll() not in (None,0):ck("tunnel_runtime_unexpected_exit",False,proc.poll())
+            exit_code=proc.poll()
+            if exit_code is not None:ck("tunnel_runtime_unexpected_exit",False,exit_code)
     except KeyboardInterrupt:
         record["operator_stop"]=True
-        if not live:raise
+        if not live or record.get("hosted_runtime_ready") is not True:
+            record["failure_class"]="KeyboardInterrupt"
+            raise
     except Exception as e:
         record["failure_class"]=type(e).__name__
         raise
