@@ -17,7 +17,8 @@ function Check([string]$Name,[bool]$Pass) {
 $fixture = Join-Path $env:RUNNER_TEMP ("elevation-" + [Guid]::NewGuid().ToString('N'))
 $user = 'elev' + [Guid]::NewGuid().ToString('N').Substring(0,12)
 $created = $false
-$process = $null
+$taskName = $null
+$disabledTaskName = $null
 try {
     $adminSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
     $systemSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
@@ -69,31 +70,61 @@ $r | ConvertTo-Json -Compress | Set-Content -LiteralPath '__RECEIPT__' -Encoding
 '@
     $child = $child.Replace('__MARKER__',$marker.Replace("'","''")).Replace('__RECEIPT__',$receiptFile.Replace("'","''"))
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($child))
-    $cred = New-Object System.Management.Automation.PSCredential(("$env:COMPUTERNAME\"+$user),$password)
-    $process = Start-Process -FilePath "$PSHOME\powershell.exe" -Credential $cred -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand',$encoded) -PassThru -WorkingDirectory $shared
-    if (!$process.WaitForExit(20000)) { $process.Kill(); throw 'standard process timeout' }
-    Check 'native_standard_process_complete' ($process.ExitCode -eq 0 -and (Test-Path -LiteralPath $receiptFile))
+    # Hosted runner's alternate-user CreateProcessWithLogon path returned
+    # ERROR_INVALID_PARAMETER. Use the native Task Scheduler limited-token
+    # local-account logon path instead; no password is supplied to the task.
+    $taskName = $user + '-standard'
+    $disabledTaskName = $user + '-disabled'
+    $account = "$env:COMPUTERNAME\$user"
+    $principal = New-ScheduledTaskPrincipal -UserId $account -LogonType S4U -RunLevel Limited
+    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Seconds 30) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    $action = New-ScheduledTaskAction -Execute "$PSHOME\powershell.exe" -Argument ("-NoProfile -NonInteractive -EncodedCommand "+$encoded) -WorkingDirectory $shared
+    Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Settings $settings | Out-Null
+    Start-ScheduledTask -TaskName $taskName
+    for ($i=0; $i -lt 100; $i++) {
+        if ((Test-Path -LiteralPath $receiptFile) -and (Get-ScheduledTask -TaskName $taskName).State -ne 'Running') { break }
+        Start-Sleep -Milliseconds 200
+    }
+    $info = Get-ScheduledTaskInfo -TaskName $taskName
+    $receipt.standard_task_result = [long]$info.LastTaskResult
+    Check 'native_standard_process_complete' ($info.LastTaskResult -eq 0 -and (Test-Path -LiteralPath $receiptFile))
     $observed = Get-Content -LiteralPath $receiptFile -Raw | ConvertFrom-Json
     Check 'native_standard_token_not_admin' ($observed.isAdmin -eq $false)
     Check 'standard_read_denied' ($observed.readDenied -eq $true)
     Check 'standard_write_denied' ($observed.writeDenied -eq $true)
     Check 'independent_admin_effect_unchanged' ([IO.File]::ReadAllText($marker) -eq 'fixture-admin')
+    $disabledFile = Join-Path $shared 'disabled-effect.txt'
+    $disabledCode = "[IO.File]::WriteAllText('" + $disabledFile.Replace("'","''") + "','unexpected')"
+    $disabledEncoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($disabledCode))
+    $disabledAction = New-ScheduledTaskAction -Execute "$PSHOME\powershell.exe" -Argument ("-NoProfile -NonInteractive -EncodedCommand "+$disabledEncoded) -WorkingDirectory $shared
+    Register-ScheduledTask -TaskName $disabledTaskName -Action $disabledAction -Principal $principal -Settings $settings | Out-Null
+    $before = (Get-ScheduledTaskInfo -TaskName $disabledTaskName).LastRunTime
     Disable-LocalUser -Name $user
     Check 'native_account_disabled' ((Get-LocalUser -Name $user).Enabled -eq $false)
-    $denied = $false
-    try {
-        $process = Start-Process -FilePath "$PSHOME\powershell.exe" -Credential $cred -ArgumentList @('-NoProfile','-NonInteractive','-Command','exit 0') -PassThru -WorkingDirectory $shared
-        if (!$process.WaitForExit(10000)) { $process.Kill() }
-    } catch { $denied = $true }
-    Check 'disabled_account_new_logon_denied' $denied
+    $startRejected = $false
+    try { Start-ScheduledTask -TaskName $disabledTaskName } catch { $startRejected=$true }
+    for ($i=0; $i -lt 50; $i++) {
+        $deniedInfo = Get-ScheduledTaskInfo -TaskName $disabledTaskName
+        if ($startRejected -or (($deniedInfo.LastRunTime -ne $before) -and (Get-ScheduledTask -TaskName $disabledTaskName).State -ne 'Running')) { break }
+        Start-Sleep -Milliseconds 200
+    }
+    $receipt.disabled_task_result = [long]$deniedInfo.LastTaskResult
+    Check 'disabled_account_new_logon_denied' (!(Test-Path -LiteralPath $disabledFile) -and ($startRejected -or ($deniedInfo.LastRunTime -ne $before -and $deniedInfo.LastTaskResult -ne 0)))
 } catch {
     $receipt.failure_class = $_.Exception.GetType().Name
     throw
 } finally {
-    if ($process -and !$process.HasExited) { $process.Kill() }
+    foreach ($t in @($taskName,$disabledTaskName)) {
+        if ($t) {
+            Stop-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue
+            Unregister-ScheduledTask -TaskName $t -Confirm:$false -ErrorAction SilentlyContinue
+        }
+    }
     if ($created) { Remove-LocalUser -Name $user -ErrorAction SilentlyContinue }
     if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -Recurse -Force -ErrorAction SilentlyContinue }
-    $receipt.cleanup_verified = (!(Get-LocalUser -Name $user -ErrorAction SilentlyContinue) -and !(Test-Path -LiteralPath $fixture))
+    $tasksAbsent = $true
+    foreach ($t in @($taskName,$disabledTaskName)) { if ($t -and (Get-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue)) { $tasksAbsent = $false } }
+    $receipt.cleanup_verified = ($tasksAbsent -and !(Get-LocalUser -Name $user -ErrorAction SilentlyContinue) -and !(Test-Path -LiteralPath $fixture))
     $receipt.all_pass = ($receipt.checks.Count -gt 0 -and @($receipt.checks | Where-Object { !$_.pass }).Count -eq 0 -and $receipt.cleanup_verified -and !$receipt.Contains('failure_class'))
     Save-Receipt
 }
