@@ -87,7 +87,8 @@ def correlate(activation, baseline_raw, final_raw, client, nonce, mode):
     need(isinstance(nonce, str) and NONCE.fullmatch(nonce), "NONCE_FORMAT")
     need(isinstance(activation, dict) and activation.get("mode") == "activate-live"
          and all(activation.get(k) is True for k in ("hosted_runtime_ready",
-             "tunnel_process_stopped", "fixture_cleanup_verified"))
+             "tunnel_process_stopped", "fixture_cleanup_verified",
+             "native_final_witness_captured"))
          and "failure_class" not in activation, "LIVE_RECEIPT_REQUIRED")
     checks = activation.get("checks")
     need(isinstance(checks, list) and all(isinstance(c, dict) and c.get("pass") is True
@@ -109,9 +110,13 @@ def correlate(activation, baseline_raw, final_raw, client, nonce, mode):
     count = check_rows(delta, nonce, instance, mode)
     check_rows(client, nonce, instance, mode)
     need(client == delta, "CLIENT_NATIVE_MISMATCH")
+    baseline_sha = hashlib.sha256(baseline_raw).hexdigest()
+    final_sha = hashlib.sha256(final_raw).hexdigest()
+    need(activation.get("native_baseline_sha256") == baseline_sha, "BASELINE_DIGEST_MISMATCH")
+    need(activation.get("native_final_sha256") == final_sha, "FINAL_DIGEST_MISMATCH")
     return {"status": "CORRELATED", "mode": mode, "calls": count,
-            "fresh_nonce": True, "baseline_sha256": hashlib.sha256(baseline_raw).hexdigest(),
-            "native_final_sha256": hashlib.sha256(final_raw).hexdigest(),
+            "fresh_nonce": True, "baseline_sha256": baseline_sha,
+            "native_final_sha256": final_sha, "capture_digest_matched": True,
             "client_identity_attested": False, "hosted_service_independently_attested": False}
 
 
