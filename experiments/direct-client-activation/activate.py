@@ -18,6 +18,19 @@ def sha(path):
         for chunk in iter(lambda:f.read(1<<20),b""):h.update(chunk)
     return h.hexdigest()
 
+def witness_hash(path):
+    # A fixture-owned state directory is still not authority to accept
+    # symlinks, special files, empty captures or unbounded evidence.
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd,"rb") as f:
+        meta=os.fstat(f.fileno())
+        if not stat.S_ISREG(meta.st_mode) or meta.st_nlink!=1:
+            raise ValueError("witness must be a regular single-link file")
+        raw=f.read((1<<20)+1)
+    if not raw or len(raw)>(1<<20) or not raw.endswith(b"\n"):
+        raise ValueError("witness capture missing, truncated or oversized")
+    return hashlib.sha256(raw).hexdigest()
+
 def validate_key(path):
     if path.is_symlink():raise ValueError("credential reference cannot be a symlink")
     p=path.resolve(strict=True);s=p.stat()
@@ -105,6 +118,7 @@ def main():
         if live:
             # First verify actual gateway and native fixture before tunnel activation.
             cell.probe(root)
+            record["native_baseline_sha256"]=witness_hash(root/"native.jsonl")
             ck("native_gateway_preflight",True)
             ck("official_doctor",invoke_native(binary,"doctor","--profile-file",str(profile),"--json",timeout=60).returncode==0)
             cmd=[str(binary),"run","--profile-file",str(profile)]
@@ -158,9 +172,13 @@ def main():
                 # Retain minimized native witness, no raw daemon logs/credentials.
                 final_witness=root/"native-final.jsonl"
                 try:
+                    if live and (final_witness.exists() or final_witness.is_symlink()):
+                        raise ValueError("unexpected preexisting final witness")
                     cell.engine(s,"cp",s["prefix"]+"-fixture:/evidence/direct.jsonl",str(final_witness))
-                    if live:record["native_final_witness_captured"]=final_witness.is_file()
-                except (OSError,sp.CalledProcessError,sp.TimeoutExpired):pass
+                    if live:
+                        record["native_final_sha256"]=witness_hash(final_witness)
+                        record["native_final_witness_captured"]=True
+                except (OSError,ValueError,sp.CalledProcessError,sp.TimeoutExpired):pass
                 try:cell.stop(root);record["fixture_cleanup_verified"]=True
                 except Exception:record["fixture_cleanup_verified"]=False
             for n in ("activation-profile.yaml","activation-health.url","proxy-info.json","local-control.key"):
