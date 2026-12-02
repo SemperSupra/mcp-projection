@@ -211,6 +211,12 @@ TimeoutStopSec=30
                all(x["pass"] is True for x in checks))
             (OUT / "probe.json").write_bytes((root / "probe.json").read_bytes())
             (OUT / "native.jsonl").write_bytes((root / "native.jsonl").read_bytes())
+            # A transient recovery is not a pass if the unit crashes again
+            # during the real post-fault MCP workload.
+            ck("stable_recovery_through_workload",
+               int(sysctl("show", unit, "--property=NRestarts", "--value")) == before + 1
+               and inspect(gateway)["Id"] == second_id
+               and sysctl("show", unit, "--property=ActiveState", "--value") == "active")
             sysctl("stop", unit)
             time.sleep(4)
             ck("operator_stop_stays_stopped",
