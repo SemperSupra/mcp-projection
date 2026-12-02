@@ -1,0 +1,72 @@
+name: Elevated native terminal qualification
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - experiments/elevated-terminal/**
+      - .github/workflows/elevated-terminal.yml
+permissions:
+  contents: read
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Build exact previously selected remote-shell candidate and disposable fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence "$RUNNER_TEMP/elevated-bin"
+          rev=e2e35f639e29c9fa152ee0abf1e1bfeb6b6dd5f5
+          GOBIN="$RUNNER_TEMP/elevated-bin" go install "github.com/jaenster/remote-shell-mcp/cmd/remote-shell-mcp@$rev"
+          GOBIN="$RUNNER_TEMP/elevated-bin" go install "github.com/jaenster/remote-shell-mcp/cmd/remote-shell-mcpd@$rev"
+          go version -m "$RUNNER_TEMP/elevated-bin/remote-shell-mcp" > evidence/module.txt
+          sha256sum "$RUNNER_TEMP/elevated-bin/remote-shell-mcp" "$RUNNER_TEMP/elevated-bin/remote-shell-mcpd" > evidence/binaries.sha256
+          docker build --pull -t toolbelt-elevation:rdte -f experiments/elevated-terminal/Dockerfile .
+          docker image inspect toolbelt-elevation:rdte --format '{{.Id}} {{.Architecture}}' > evidence/fixture-image.txt
+      - name: Exercise actual remote-shell MCP with native sudo and independent supervisor
+        shell: bash
+        run: |
+          set -euo pipefail
+          export REMOTE_SHELL_BIN="$RUNNER_TEMP/elevated-bin/remote-shell-mcp"
+          export REMOTE_SHELL_DAEMON="$RUNNER_TEMP/elevated-bin/remote-shell-mcpd"
+          sha256sum experiments/elevated-terminal/linux_probe.py experiments/elevated-terminal/Dockerfile > evidence/source.sha256
+          python3 experiments/elevated-terminal/linux_probe.py evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: elevated-terminal-${{ matrix.runner }}
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: warn
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise native Windows administrative and standard account contexts
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force -Path evidence | Out-Null
+          (Get-FileHash experiments/elevated-terminal/windows_probe.ps1 -Algorithm SHA256).Hash | Set-Content evidence/source.sha256
+          & ./experiments/elevated-terminal/windows_probe.ps1 -Output evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: elevated-terminal-windows-2022
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: warn
