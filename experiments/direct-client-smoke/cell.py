@@ -11,26 +11,58 @@ def run(*a,**kw):return sp.run(a,check=True,text=True,capture_output=True,timeou
 def engine(s,*args):return run(s["engine"],*args)
 def quiet(s,*args):return sp.run([s["engine"],*args],stdout=sp.DEVNULL,stderr=sp.DEVNULL,timeout=30).returncode
 def state(root):return json.loads((root/"cell.json").read_text())
+def cleanup_call(s,*args):
+    # Nonzero status and transport errors are UNKNOWN, never absence.
+    try:
+        p=sp.run([s["engine"],*args],capture_output=True,text=True,timeout=30)
+        return p.stdout if p.returncode==0 else None
+    except (OSError,ValueError,sp.TimeoutExpired):
+        return None
+
+def cleanup_inventory(s,network=False):
+    args=("network","ls","--format","{{.Name}}") if network else ("ps","-a","--format","{{.Names}}")
+    result=cleanup_call(s,*args)
+    if result is None:return None
+    # Successful complete name listing, including stopped containers.
+    names=result.splitlines()
+    if any(not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*",n) for n in names):
+        return None
+    if len(set(names))!=len(names):return None
+    return set(names)
+
 def stop(root):
     s=state(root)
-    if not re.fullmatch("tb-smoke-[0-9a-f]{12}",s["prefix"]):raise ValueError("unrecognized workcell")
+    if s.get("engine") not in ("docker","podman") or not re.fullmatch("tb-smoke-[0-9a-f]{12}",s.get("prefix","")):
+        raise ValueError("unrecognized workcell")
+    prefix=s["prefix"]
+    before=cleanup_inventory(s)
     for role in ("gateway","fixture"):
-        name=s["prefix"]+"-"+role
-        # Only remove objects with this exact cell's ownership label.
-        label=sp.run([s["engine"],"inspect","--format",'{{index .Config.Labels "toolbelt.fixture"}}',name],capture_output=True,text=True)
-        if label.returncode==0 and label.stdout.strip()==s["prefix"]:
-            quiet(s,"rm","-f",name)
-    label=sp.run([s["engine"],"network","inspect","--format",'{{index .Labels "toolbelt.fixture"}}',s["prefix"]],capture_output=True,text=True)
-    if label.returncode==0 and label.stdout.strip()==s["prefix"]:quiet(s,"network","rm",s["prefix"])
-    ready=quiet(s,"info")==0
-    absent={role:quiet(s,"inspect",s["prefix"]+"-"+role)!=0 for role in ("gateway","fixture")}
-    absent["network"]=quiet(s,"network","inspect",s["prefix"])!=0
+        name=prefix+"-"+role
+        # Do not infer identity or absence from a failed inspect, and never
+        # remove an unowned same-name object.
+        if before is not None and name in before:
+            label=cleanup_call(s,"inspect","--format",'{{index .Config.Labels "toolbelt.fixture"}}',name)
+            if label is not None and label.strip()==prefix:
+                cleanup_call(s,"rm","-f",name)
+    networks=cleanup_inventory(s,network=True)
+    if networks is not None and prefix in networks:
+        label=cleanup_call(s,"network","inspect","--format",'{{index .Labels "toolbelt.fixture"}}',prefix)
+        if label is not None and label.strip()==prefix:
+            cleanup_call(s,"network","rm",prefix)
+    ready=cleanup_call(s,"info") is not None
+    after=cleanup_inventory(s)
+    after_networks=cleanup_inventory(s,network=True)
+    absent={role:None if after is None else prefix+"-"+role not in after for role in ("gateway","fixture")}
+    absent["network"]=None if after_networks is None else prefix not in after_networks
+    removed=True
     for name in ("private.pem","token-alpha.txt","token-beta.txt","token-revoked.txt","token-wrong-audience.txt","token-wrong-issuer.txt","token-expired.txt","token-forged.txt","auth-header","tunnel.yaml"):
-        (root/name).unlink(missing_ok=True)
-    out={"engine_ready":ready,"absent":absent}
+        try:(root/name).unlink(missing_ok=True)
+        except OSError:removed=False
+    out={"engine_ready":ready,"absent":absent,"fixture_credentials_removed":removed}
     (root/"cleanup.json").write_text(json.dumps(out)+"\n")
     print(json.dumps(out))
-    if not ready or not all(absent.values()):raise RuntimeError("cleanup not verified")
+    if not ready or not all(v is True for v in absent.values()) or not removed:
+        raise RuntimeError("cleanup not verified")
 def start(root,kind,issuer,port,ttl):
     if not 60<=ttl<=1200 or not 1024<=port<=65535:raise ValueError("invalid fixture limits")
     root.mkdir(mode=0o700,parents=False,exist_ok=False)
