@@ -40,11 +40,26 @@ class FinalWitnessCapture(unittest.TestCase):
                 }))
                 return SimpleNamespace(pid=42, poll=lambda: None)
 
+            def probe(*_):
+                if probe_error is not None:
+                    raise probe_error
+                (root / "native.jsonl").write_text("{}\n")
+                if copy_behavior == "preexisting":
+                    (root / "native-final.jsonl").write_text("{}\n")
+
             def copy(*_):
                 if copy_behavior == "failure":
                     raise subprocess.CalledProcessError(1, ["fake-copy"])
                 if copy_behavior == "success":
                     (root / "native-final.jsonl").write_text("{}\n")
+                elif copy_behavior == "empty":
+                    (root / "native-final.jsonl").touch()
+                elif copy_behavior == "truncated":
+                    (root / "native-final.jsonl").write_text("{}")
+                elif copy_behavior == "oversized":
+                    (root / "native-final.jsonl").write_bytes(b"x" * (1 << 20) + b"\n")
+                elif copy_behavior == "symlink":
+                    (root / "native-final.jsonl").symlink_to(root / "native.jsonl")
 
             clock = iter((0, 0, 95))
             error = None
@@ -58,7 +73,7 @@ class FinalWitnessCapture(unittest.TestCase):
                     (activate.signal, "signal", {}),
                     (activate.cell, "start", {"side_effect": start}),
                     (activate.cell, "state", {"return_value": {"prefix": "test", "expires_at": 100}}),
-                    (activate.cell, "probe", {"side_effect": probe_error}),
+                    (activate.cell, "probe", {"side_effect": probe}),
                     (activate.cell, "engine", {"side_effect": copy}),
                     (activate.sp, "Popen", {"side_effect": launch}),
                     (activate, "invoke_native", {"return_value": SimpleNamespace(returncode=0)}),
@@ -81,17 +96,22 @@ class FinalWitnessCapture(unittest.TestCase):
             return receipt, error
 
     def test_live_requires_final_witness(self):
-        for behavior in ("failure", "missing"):
+        for behavior in ("failure", "missing", "empty", "truncated", "oversized", "symlink", "preexisting"):
             with self.subTest(behavior=behavior):
                 receipt, error = self.run_fixture(copy_behavior=behavior)
                 self.assertIsInstance(error, RuntimeError)
                 self.assertEqual(receipt["failure_class"], "NativeFinalWitnessUnavailable")
                 self.assertIs(receipt["native_final_witness_captured"], False)
+                self.assertNotIn("native_final_sha256", receipt)
 
     def test_live_records_successful_capture(self):
         receipt, error = self.run_fixture()
         self.assertIsNone(error)
         self.assertIs(receipt["native_final_witness_captured"], True)
+        import hashlib
+        expected = hashlib.sha256(b"{}\n").hexdigest()
+        self.assertEqual(receipt["native_baseline_sha256"], expected)
+        self.assertEqual(receipt["native_final_sha256"], expected)
 
     def test_failed_capture_preserves_existing_failure(self):
         original = ValueError("preflight error")
