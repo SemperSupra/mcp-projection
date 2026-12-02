@@ -33,12 +33,15 @@ class Verify(unittest.TestCase):
     def setUp(self):
         self.activation = dict(mode='activate-live', hosted_runtime_ready=True,
                                tunnel_process_stopped=True, fixture_cleanup_verified=True,
+                               native_final_witness_captured=True,
                                checks=[dict(name=n, **{'pass': True}) for n in ('fixture_started',
                                    'native_gateway_preflight', 'official_doctor',
                                    'native_runtime_ready_and_poll_observed')])
         self.baseline = encode(fixture(OLD))
         self.client = fixture(NEW)
         self.delta = copy.deepcopy(self.client)
+        self.activation["native_baseline_sha256"] = hashlib.sha256(self.baseline).hexdigest()
+        self.activation["native_final_sha256"] = hashlib.sha256(self.baseline + encode(self.delta)).hexdigest()
 
     def call(self, mode='full', nonce=NEW):
         return v.correlate(self.activation, self.baseline, self.baseline + encode(self.delta),
@@ -51,6 +54,7 @@ class Verify(unittest.TestCase):
     def test_full(self):
         r = self.call()
         self.assertEqual((r['status'], r['calls']), ('CORRELATED', 6))
+        self.assertTrue(r['capture_digest_matched'])
         self.assertFalse(r['client_identity_attested'])
         self.assertFalse(r['hosted_service_independently_attested'])
         self.assertNotIn(NEW, json.dumps(r))
@@ -58,6 +62,7 @@ class Verify(unittest.TestCase):
     def test_read_only(self):
         self.delta = self.delta[:2]
         self.client = self.client[:2]
+        self.activation['native_final_sha256'] = hashlib.sha256(self.baseline + encode(self.delta)).hexdigest()
         self.assertEqual(self.call('read-only')['calls'], 2)
 
     def test_local_mode_rejected(self):
@@ -71,6 +76,34 @@ class Verify(unittest.TestCase):
     def test_cleanup_required(self):
         self.activation['fixture_cleanup_verified'] = False
         self.reject('LIVE_RECEIPT_REQUIRED')
+
+    def test_final_capture_flag_required(self):
+        for value in (False, None, 1, "true"):
+            with self.subTest(value=value):
+                self.activation["native_final_witness_captured"] = value
+                self.reject("LIVE_RECEIPT_REQUIRED")
+        self.activation.pop("native_final_witness_captured")
+        self.reject("LIVE_RECEIPT_REQUIRED")
+
+    def test_baseline_digest_required(self):
+        self.activation.pop("native_baseline_sha256")
+        self.reject("BASELINE_DIGEST_MISMATCH")
+
+    def test_final_digest_required(self):
+        self.activation.pop("native_final_sha256")
+        self.reject("FINAL_DIGEST_MISMATCH")
+
+    def test_valid_baseline_bytes_replaced(self):
+        # Semantically identical rows serialized differently are not the
+        # exact native capture that the launcher committed to.
+        self.baseline = b"".join(json.dumps(row).encode() + b"\n" for row in fixture(OLD))
+        self.reject("BASELINE_DIGEST_MISMATCH")
+
+    def test_valid_final_rows_replaced(self):
+        alternative = "differentnonce01234567"
+        self.delta = fixture(alternative)
+        self.client = copy.deepcopy(self.delta)
+        self.reject("FINAL_DIGEST_MISMATCH", nonce=alternative)
 
     def test_missing_doctor(self):
         self.activation['checks'].pop(2)
