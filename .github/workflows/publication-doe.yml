@@ -1,0 +1,46 @@
+name: Native publication fault-boundary experiment
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - experiments/publication-doe/**
+      - .github/workflows/publication-doe.yml
+permissions:
+  contents: read
+jobs:
+  screen:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: SemperSupra/mcp-projection
+          ref: b4c6b703d6c673f99fdcffd5af65355e26b08bf2
+          path: lease-candidate
+          persist-credentials: false
+      - name: Native filesystem process-death and contention design
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(id -u)" != 0
+          test "$(git -C lease-candidate rev-parse HEAD)" = b4c6b703d6c673f99fdcffd5af65355e26b08bf2
+          mkdir -p evidence
+          export LEASE_SOURCE="$PWD/lease-candidate/experiments/lease-render/lease.py"
+          sha256sum "$LEASE_SOURCE" experiments/publication-doe/{plan.json,transaction.py,probe.py} > evidence/source.sha256
+          python3 -m py_compile experiments/publication-doe/{transaction,probe}.py
+          python3 experiments/publication-doe/probe.py evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: publication-doe-${{ matrix.runner }}
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: warn
