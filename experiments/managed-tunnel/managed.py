@@ -90,7 +90,7 @@ def main():
             ck("quadlet_publish",lease.publish(qdir,docs,owned)=="CREATED")
             # Only synthetic local profile material. Explicitly forbid any
             # external default or inherited provider environment.
-            profile=root/"local-profile.json";key=root/"local-control.key"
+            profile=root/"local-profile.yaml";key=root/"local-control.key"
             health=root/"health.url";meta=root/"proxy-info.json";home=root/"tunnel-home"
             home.mkdir(mode=0o700)
             with key.open("x") as f:f.write(secrets.token_hex(32))
@@ -145,6 +145,13 @@ RuntimeMaxSec=850s
                         if result.returncode==0:ready=True;break
                     except sp.TimeoutExpired:pass
                 time.sleep(.5)
+            # Preserve native state/exit metadata without copying the journal
+            # or profile contents into public evidence.
+            R["tunnel_start_observation"]={k:sysctl("show",service,"--property="+k,"--value")
+                for k in ("ActiveState","SubState","Result","ExecMainCode","ExecMainStatus")}
+            R["tunnel_start_observation"]["health_file_present"]=health.exists()
+            R["tunnel_start_observation"]["proxy_file_present"]=meta.exists()
+            ck("profile_filename_native_contract",profile.suffix==".yaml")
             ck("managed_official_client_ready_and_poll",ready)
             ck("native_service_process",sysctl("is-active",service)=="active"
                and sysctl("show",service,"--property=KillMode","--value")=="control-group"
@@ -193,7 +200,7 @@ RuntimeMaxSec=850s
                     if any(u in listing for _,u in paths):failures.append("unit_present")
                 except (sp.SubprocessError,OSError):failures.append("reload")
             if state is not None:
-                for name in ("local-profile.json","local-control.key","health.url","proxy-info.json"):
+                for name in ("local-profile.yaml","local-control.key","health.url","proxy-info.json"):
                     (root/name).unlink(missing_ok=True)
                 cell.stop(root)
                 cleanup=json.loads((root/"cleanup.json").read_text())
@@ -201,7 +208,7 @@ RuntimeMaxSec=850s
                 ck("native_and_credential_cleanup",cleanup["engine_ready"] is True
                    and cleanup["fixture_credentials_removed"] is True and all(v is True for v in cleanup["absent"].values())
                    and not any(root.glob("token-*.txt"))
-                   and all(not (root/n).exists() for n in ("auth-header","local-profile.json","local-control.key","health.url","proxy-info.json")))
+                   and all(not (root/n).exists() for n in ("auth-header","local-profile.yaml","local-control.key","health.url","proxy-info.json")))
             ck("units_removed",not failures and all(not p.exists() for p,_ in paths))
             ck("all_listeners_closed",port_closed(port) and all(port_closed(p) for p in proxy_ports))
     R["all_pass"]=True
