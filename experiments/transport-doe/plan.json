@@ -1,0 +1,79 @@
+{
+  "schema": "transport-factorial-screen/1",
+  "hypothesis": "Compare local official dev-proxy against the same direct authenticated gateway at concurrency 1 and 2, using actual synthetic storage status calls.",
+  "factors": {
+    "transport": [
+      "direct",
+      "tunnel"
+    ],
+    "concurrency": [
+      1,
+      2
+    ]
+  },
+  "treatments": {
+    "A": [
+      "direct",
+      1
+    ],
+    "B": [
+      "tunnel",
+      1
+    ],
+    "C": [
+      "direct",
+      2
+    ],
+    "D": [
+      "tunnel",
+      2
+    ]
+  },
+  "williams_sequences": [
+    [
+      "A",
+      "B",
+      "D",
+      "C"
+    ],
+    [
+      "B",
+      "C",
+      "A",
+      "D"
+    ],
+    [
+      "C",
+      "D",
+      "B",
+      "A"
+    ],
+    [
+      "D",
+      "A",
+      "C",
+      "B"
+    ]
+  ],
+  "sequence_assignment_seed": 1601,
+  "independent_runner_blocks_per_architecture": 4,
+  "architectures": [
+    "X64",
+    "ARM64"
+  ],
+  "timed_calls_per_treatment": 16,
+  "warmup_calls_per_worker": 1,
+  "primary_responses": [
+    "per-block p50 latency ms",
+    "batch goodput successful calls/sec"
+  ],
+  "secondary_responses": [
+    "per-call raw latency",
+    "batch wall time",
+    "failure classification",
+    "cleanup"
+  ],
+  "analysis": "Per architecture, paired block log latency and goodput ratios at each concurrency and interaction, t intervals over four independent runner blocks. All calls within a block are subsamples. No cross-architecture causal comparison, no SLA.",
+  "decision": "Exploratory: >1.2 latency ratio or <0.8 goodput ratio and CI wholly beyond threshold prompts targeted investigation; overlapping threshold remains inconclusive. Any failed correctness/native/cleanup gate invalidates candidate acceptance; retain failed cells.",
+  "limits": "Fixed storage_status, native fixture serializes operations; local development control plane, no hosted provider, no real user data, 18 min/job, no result-dependent retries."
+}
