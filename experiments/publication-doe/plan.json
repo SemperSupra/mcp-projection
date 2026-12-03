@@ -1,0 +1,31 @@
+{
+  "schema": "publication-fault-screen/1",
+  "hypothesis": "Durable staging and create-only links permit exact ownership reconciliation after publisher process death while the process-local predecessor safely holds.",
+  "factors": {
+    "algorithm": [
+      "baseline",
+      "journal"
+    ],
+    "fault_after_publish": [
+      1,
+      2,
+      3
+    ]
+  },
+  "replicates_per_cell_per_architecture": 3,
+  "control_cases": [
+    "clean start and fresh-process repeat",
+    "foreign same-content collision",
+    "two competing publishers",
+    "partial publish followed by foreign collision and rollback"
+  ],
+  "responses": [
+    "recovered exact owned plan",
+    "partial files retained on hold",
+    "foreign files preserved",
+    "recovery wall seconds"
+  ],
+  "allocation": "One standard public hosted job per architecture; independent child processes and fresh directories for each case. Randomized case order from fixed seed 1602. Replicates share a runner; not independent hardware or production failure probabilities.",
+  "acceptance": "Journal resumes all injected publication-boundary failures, exact complete plan, fresh-process verified NOOP; baseline holds without mutation after actor loss; no foreign target adopted/deleted. Preserve every failed/held observation.",
+  "limits": "Native Linux filesystem, trusted cooperative directory, same-filesystem hard links, actual child SIGKILL after completed file operation; no systemd install, machine/power-loss, hostile writer, pre-journal interruption recovery or production deployment claim."
+}
