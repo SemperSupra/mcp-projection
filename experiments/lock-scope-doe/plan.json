@@ -1,0 +1,70 @@
+{
+  "schema": "synthetic-lock-scope-doe/1",
+  "factors": {
+    "policy": [
+      "global",
+      "scoped"
+    ],
+    "mix": [
+      "homogeneous",
+      "mixed"
+    ]
+  },
+  "treatments": {
+    "A": [
+      "global",
+      "homogeneous"
+    ],
+    "B": [
+      "global",
+      "mixed"
+    ],
+    "C": [
+      "scoped",
+      "homogeneous"
+    ],
+    "D": [
+      "scoped",
+      "mixed"
+    ]
+  },
+  "williams_sequences": [
+    [
+      "A",
+      "B",
+      "D",
+      "C"
+    ],
+    [
+      "B",
+      "C",
+      "A",
+      "D"
+    ],
+    [
+      "C",
+      "D",
+      "B",
+      "A"
+    ],
+    [
+      "D",
+      "A",
+      "C",
+      "B"
+    ]
+  ],
+  "seed": 1801,
+  "replicates_per_architecture": 4,
+  "workers": 2,
+  "timed_calls_per_worker": 8,
+  "warmups_per_worker": 1,
+  "responses": [
+    "end-to-end median latency",
+    "batch successful calls per second",
+    "native lock wait and service time",
+    "native same-role and cross-role overlap",
+    "hard qualification and cleanup"
+  ],
+  "decision": "Mixed scoped/global goodput CI wholly above 1.2 and latency CI upper <=1.2 advances candidate; block-paired log ratios, marginal t(3) 95% CIs, no pooled call inference; homogeneous control. Effects acquire both locks. No concurrent effect stress qualification or production claim."
+}
