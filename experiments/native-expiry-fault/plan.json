@@ -1,0 +1,19 @@
+{
+  "schema": "native-expiry-fault-isolation/1",
+  "factors": {
+    "fault": [
+      "nominal",
+      "witness-failure"
+    ]
+  },
+  "architectures": [
+    "X64",
+    "ARM64"
+  ],
+  "ttl_seconds": 60,
+  "replicates_per_architecture": 1,
+  "counterbalance": "X64 nominal then witness-failure; ARM64 reverse",
+  "fault": "Fixed test wrapper intercepts only the expiry guard's exact synthetic witness copy, raising a deliberate RuntimeError. All native stop, native inventory, credential removal and cleanup operations remain real.",
+  "acceptance": "Nominal native expiry service succeeds with both verdicts true. Fault service exits nonzero with witness_pass false, cleanup_pass true, one classified capture error. Both must stop all four native runtime units, remove all owned resources and credentials, close all ingress, reject expired restart. Trigger <=D+5; cleanup <=D+30; real preflight 15 MCP checks. No external provider or production claim.",
+  "limits": "One paired block per architecture, no timing inference or field reliability. Only witness-capture fault is injected; service stop, cell cleanup and credential deletion are not mocked."
+}
