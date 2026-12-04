@@ -1,0 +1,27 @@
+{
+  "schema": "native-publication-recovery-screen/1",
+  "hypothesis": "R16 journaled publisher recovers from native process death at each of three publication boundaries and the verified recovered units operate the actual native stack.",
+  "factors": {
+    "publication_boundary": [
+      1,
+      2,
+      3
+    ]
+  },
+  "replicates_per_boundary_per_architecture": 2,
+  "seed": 1702,
+  "precommit_controls": [
+    1,
+    2,
+    3
+  ],
+  "responses": [
+    "verified complete journal recovery",
+    "fresh-process NOOP",
+    "actual native stack discovery and joined MCP operation",
+    "cleanup and preservation",
+    "elapsed recovery and readiness"
+  ],
+  "acceptance": "6/6 recovered stack cases per architecture and 3/3 precommit safe HOLD controls; no native start until complete verified ownership, no foreign unit mutation. Retain all case failures, abort remaining if cleanup unknown.",
+  "limits": "Cooperative trusted directory, same-filesystem journal, process loss not host/power loss. Precommit interruption is fail-closed HOLD, not automatic repair. Same runner replicates; no production reliability claim."
+}
