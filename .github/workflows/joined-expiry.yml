@@ -1,0 +1,123 @@
+name: Joined managed expiry idle active screen
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - experiments/joined-expiry/**
+      - .github/workflows/joined-expiry.yml
+permissions:
+  contents: read
+jobs:
+  qualify:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        rep: [1, 2]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: SemperSupra/mcp-projection
+          ref: 058589dfb5e34baf32f0abb35b64b9e7bc6b06a6
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: SemperSupra/mcp-projection
+          ref: f348f713ffaa712230a0fffb5bcca318dff3b09e
+          path: candidate/qualified
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: SemperSupra/agent-dispatch
+          ref: ea198e844e6989fc1a9bea77ab6367725d34ac9a
+          path: prior-auth
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: SemperSupra/mcp-projection
+          ref: b4c6b703d6c673f99fdcffd5af65355e26b08bf2
+          path: lease-candidate
+          persist-credentials: false
+      - name: Discover native rootless Podman capability
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(id -u)" != 0
+          if ! command -v podman >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends podman uidmap slirp4netns fuse-overlayfs
+          fi
+          podman --version | tee evidence/version.txt
+          podman info --format '{{.Host.Security.Rootless}}' | tee evidence/rootless.txt
+          grep -Fx true evidence/rootless.txt
+      - uses: actions/checkout@v4
+        with:
+          repository: openai/tunnel-client
+          ref: 038031a21e1c4b24a60f53aaefa3d413ec866c1f
+          path: native-tunnel
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build exact official native full client
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence "$RUNNER_TEMP/native-client"
+          test "$(git -C native-tunnel rev-parse HEAD)" = 038031a21e1c4b24a60f53aaefa3d413ec866c1f
+          npm install --global pnpm@10.33.0
+          cd native-tunnel
+          make admin-ui
+          CGO_ENABLED=0 go build -trimpath -ldflags "-X github.com/openai/tunnel-client/pkg/version.GitSHA=038031a21e1c4b24a60f53aaefa3d413ec866c1f" -o "$RUNNER_TEMP/native-client/tunnel-client" ./cmd/client
+          cd ..
+          "$RUNNER_TEMP/native-client/tunnel-client" --version > evidence/native-version.txt
+          sha256sum "$RUNNER_TEMP/native-client/tunnel-client" > evidence/native-binary.sha256
+      - name: Build exact fixture with rootless engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C candidate rev-parse HEAD)" = 058589dfb5e34baf32f0abb35b64b9e7bc6b06a6
+          test "$(git -C candidate/qualified rev-parse HEAD)" = f348f713ffaa712230a0fffb5bcca318dff3b09e
+          test "$(git -C prior-auth rev-parse HEAD)" = ea198e844e6989fc1a9bea77ab6367725d34ac9a
+          # Resolve only the registry prefix; preserve both upstream image tags.
+          sed -E 's/^FROM (golang:|node:)/FROM docker.io\/library\/\1/' candidate/experiments/direct-client-smoke/Dockerfile > "$RUNNER_TEMP/fixture.Containerfile"
+          sha256sum candidate/experiments/direct-client-smoke/{Dockerfile,cell.py} "$RUNNER_TEMP/fixture.Containerfile" candidate/experiments/direct-client-activation/activate.py lease-candidate/experiments/lease-render/{lease,probe}.py experiments/joined-expiry/{managed,observe,guard}.py experiments/joined-expiry/plan.json > evidence/source.sha256
+          podman build --format docker -t toolbelt-direct-fixture:rdte -f "$RUNNER_TEMP/fixture.Containerfile" candidate
+          podman pull cr.agentgateway.dev/agentgateway@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b
+          podman image inspect toolbelt-direct-fixture:rdte --format '{{.Id}} {{.Architecture}}' > evidence/fixture-image.txt
+      - name: Actual native idle and active joined expiry
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C lease-candidate rev-parse HEAD)" = b4c6b703d6c673f99fdcffd5af65355e26b08bf2
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          bin="$RUNNER_TEMP/native-client/tunnel-client"
+          python3 -m py_compile experiments/joined-expiry/{managed,observe,guard}.py
+          rep="${{ matrix.rep }}"
+          if test "$rep" = 1; then order="idle active"; else order="active idle"; fi
+          failed=0
+          for mode in $order; do
+            mkdir -p "evidence/$mode"
+            python3 experiments/joined-expiry/managed.py "evidence/$mode" candidate/experiments/direct-client-smoke/cell.py prior-auth/experiments/mcp-jwt-authz/make_issuer.py lease-candidate "$bin" "$(sha256sum "$bin" | cut -d " " -f 1)" "$mode" "$rep" || { failed=1; break; }
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: joined-expiry-${{ matrix.runner }}-r${{ matrix.rep }}
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: warn
