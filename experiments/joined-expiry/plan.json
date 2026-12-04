@@ -1,0 +1,26 @@
+{
+  "schema": "joined-managed-expiry-screen/1",
+  "factors": {
+    "load": [
+      "idle",
+      "active"
+    ]
+  },
+  "replicates_per_architecture": 2,
+  "architectures": [
+    "X64",
+    "ARM64"
+  ],
+  "ttl_seconds": 90,
+  "counterbalance": "rep1 idle then active; rep2 active then idle, separate process and lease for every case",
+  "load": "One read-only storage_status worker per route, fresh separate sessions; active calls from deadline-3s until deadline+6s at bounded 250ms pacing, idle no calls in final 3s and one post-deadline observation per route, all routes have preflight positive control. Each route worker at most 40 attempts.",
+  "responses": [
+    "native timer trigger",
+    "tunnel and gateway stop timestamps",
+    "cleanup timestamp",
+    "successful and denied new calls by route around deadline",
+    "native read-only witness snapshot and explicit post-closure denial"
+  ],
+  "hard_gates": "Trigger within 5s, full cleanup within 30s, both listeners closed, expired restart cannot resurrect, old bearer cannot reach either route after closure. Post-deadline successes are measured not suppressed; no instantaneous or in-flight guarantee.",
+  "scope": "Public synthetic official local dev proxy and rootless Quadlet; 4 independent runner blocks; two leases each, no hosted provider, no real credential, no private source. Preserve errors and incomplete evidence."
+}
