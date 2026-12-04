@@ -1,0 +1,81 @@
+{
+  "schema": "workload-concurrency-transport-screen/1",
+  "hypothesis": "Compare workload-specific concurrency penalty and paired transport effects using two actual read-only native tools on the same fixed managed stack.",
+  "factors": {
+    "workload": [
+      "storage",
+      "shell"
+    ],
+    "concurrency": [
+      1,
+      2
+    ],
+    "transport": [
+      "direct",
+      "tunnel"
+    ]
+  },
+  "conditions": {
+    "A": [
+      "storage",
+      1
+    ],
+    "B": [
+      "storage",
+      2
+    ],
+    "C": [
+      "shell",
+      1
+    ],
+    "D": [
+      "shell",
+      2
+    ]
+  },
+  "williams_sequences": [
+    [
+      "A",
+      "B",
+      "D",
+      "C"
+    ],
+    [
+      "B",
+      "C",
+      "A",
+      "D"
+    ],
+    [
+      "C",
+      "D",
+      "B",
+      "A"
+    ],
+    [
+      "D",
+      "A",
+      "C",
+      "B"
+    ]
+  ],
+  "sequence_assignment_seed": 1701,
+  "route_order": "Within each condition, alternate route order by condition ID and replicate parity; balanced across the four blocks.",
+  "independent_runner_blocks_per_architecture": 4,
+  "architectures": [
+    "X64",
+    "ARM64"
+  ],
+  "timed_calls_per_treatment": 8,
+  "warmup_calls_per_worker": 1,
+  "responses": [
+    "block median latency ms",
+    "batch goodput successful calls/sec",
+    "raw call times and errors",
+    "native correlated witnesses",
+    "cleanup"
+  ],
+  "analysis": "Per architecture, paired block geometric ratios and exploratory marginal 95% t(3) CIs: tunnel/direct at each workload/concurrency, 2/1 callers at each workload/transport, shell/storage at each concurrency/transport, workload-concurrency interaction. No pooled call-level inference or cross-arch causal comparison.",
+  "decision": "R16 exploratory material harm threshold: CI wholly above 1.2 latency or below 0.8 goodput motivates targeted investigation; interval crossing threshold is inconclusive, not equivalence. Retain hard correctness/native/cleanup gates. Compare workload-specific concurrency and prioritize next profiling experiment.",
+  "limits": "Fixed serialized native fixture, local synthetic dev-proxy, no real provider, no service-time instrumentation or resource limit intervention. Fixed 8 calls/treatment, no adaptive retries, 18 min/job."
+}
