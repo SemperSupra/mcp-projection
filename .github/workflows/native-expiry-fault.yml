@@ -105,7 +105,7 @@ jobs:
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
           bin="$RUNNER_TEMP/native-client/tunnel-client"
-          python3 -m py_compile experiments/native-expiry-fault/{managed,observe,guard}.py
+          python3 -m py_compile experiments/native-expiry-fault/{managed,guard,guard_core}.py
           rep="${{ matrix.rep }}"
           if test "$RUNNER_ARCH" = X64; then order="nominal witness-failure"; else order="witness-failure nominal"; fi
           failed=0
