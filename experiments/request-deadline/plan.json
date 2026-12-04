@@ -1,0 +1,36 @@
+{
+  "schema": "strict-protected-operation-deadline-screen/1",
+  "factors": {
+    "policy": [
+      "baseline",
+      "strict"
+    ],
+    "route": [
+      "direct",
+      "projected"
+    ],
+    "phase": [
+      "pre",
+      "post"
+    ]
+  },
+  "replicates_per_architecture": 2,
+  "architectures": [
+    "X64",
+    "ARM64"
+  ],
+  "ttl_seconds": 60,
+  "fixture_ttl_seconds": 120,
+  "cleanup_delay_seconds": 10,
+  "offsets_seconds": [
+    -3,
+    -1,
+    0.25,
+    1,
+    2
+  ],
+  "counterbalance": "rep1 baseline strict; rep2 strict baseline; fresh leases, common pinned runtime",
+  "primary": "Actual native protected-operation admission at or after exact lease deadline. Baseline retained only as synthetic disconfirming control.",
+  "hard_gates": "All pre-deadline calls succeed; strict zero successful and zero native admitted post-deadline tool operations; explicit native denial on each strict route; actual ingress alive through sampling; native complete cleanup <= D+40; no expired restart. If baseline shows no native admitted postdeadline call, contrast inconclusive.",
+  "limits": "Same-host real wall and boot clocks; deterministic skew model only. No gateway-wide handshake denial, in-flight cancellation, cross-host skew or production claim. Deliberately delay synthetic teardown to isolate effect admission."
+}
