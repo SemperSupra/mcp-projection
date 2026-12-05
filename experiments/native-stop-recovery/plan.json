@@ -1,0 +1,19 @@
+{
+  "schema": "native-stop-recovery/1",
+  "factors": {
+    "fault": [
+      "nominal",
+      "stop-gateway-recovery"
+    ]
+  },
+  "architectures": [
+    "X64",
+    "ARM64"
+  ],
+  "ttl_seconds": 60,
+  "replicates_per_architecture": 1,
+  "counterbalance": "X64 nominal then stop-gateway-recovery; ARM64 reverse",
+  "fault": "Fixed test wrapper intercepts only the first expiry attempt's exact systemctl stop for <prefix>-gateway.service, raising CalledProcessError. Recovery re-entry runs unpatched against real systemd and rootless Podman.",
+  "acceptance": "Nominal native expiry service succeeds on attempt 1 with cleanup_pass and witness_pass true. Stop-gateway-recovery attempt 1 exits nonzero with cleanup_pass false and stop_gateway error while still stopping fixture/network and unlinking credentials; recovery re-entry (attempt 2) does not crash on existing receipt, stops gateway, converges cleanup_pass true, records 2 journal entries, closes all ingress, and rejects expired restart.",
+  "limits": "One paired block per architecture, no timing inference or field reliability. Only the first stop_gateway call is fault-injected; recovery stop, cell cleanup, and credential deletion are real."
+}
