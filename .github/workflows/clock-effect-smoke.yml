@@ -1,0 +1,43 @@
+name: Generic clock and effect boundary smoke
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - experiments/clock-effect-smoke/**
+      - .github/workflows/clock-effect-smoke.yml
+permissions:
+  contents: read
+jobs:
+  qualify:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: SemperSupra/mcp-projection
+          ref: 74b4433f0f2397d9a5d85add941aca2b4076e3ea
+          path: donor
+          persist-credentials: false
+      - name: Observe actual effect boundary in disposable files
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git -C donor rev-parse HEAD)" = 74b4433f0f2397d9a5d85add941aca2b4076e3ea
+          mkdir -p evidence
+          sha256sum experiments/clock-effect-smoke/screen.py donor/experiments/request-deadline/direct_fixture.py > evidence/source.sha256
+          python3 experiments/clock-effect-smoke/screen.py donor/experiments/request-deadline/direct_fixture.py | tee evidence/result.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: clock-effect-${{ matrix.runner }}
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: warn

@@ -1,0 +1,3 @@
+# Generic clock and effect boundary smoke
+
+The pinned public DeadlineGate is extracted unchanged from its source AST. Each treatment runs on a fresh temporary directory with an actual staged file and create-only hard link. The clock observations bracket the actual publication system call; no OS clocks are changed. Early positive controls, a delay before the check, and a delay after the check distinguish admission, boundary recheck and the remaining non-atomic check-to-effect interval. This is a sampled local filesystem experiment, not a guarantee of distributed time accuracy, atomic time-conditioned commit, power loss, native provider integration or production authorization.
