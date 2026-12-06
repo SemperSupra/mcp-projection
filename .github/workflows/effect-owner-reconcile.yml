@@ -1,0 +1,37 @@
+name: Effect-owner terminal reconciliation and epoch fencing
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - experiments/effect-owner-reconcile/**
+      - .github/workflows/effect-owner-reconcile.yml
+permissions:
+  contents: read
+jobs:
+  qualify:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Run receiver fencing and effect-owner reconciliation tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          python3 -m py_compile experiments/effect-owner-reconcile/{reconciler,test_reconciler}.py
+          python3 -m unittest discover -s experiments/effect-owner-reconcile -p 'test_*.py' -v 2>&1 | tee evidence/test-output.txt
+          sha256sum experiments/effect-owner-reconcile/{reconciler,test_reconciler}.py .github/workflows/effect-owner-reconcile.yml > evidence/source.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: effect-owner-reconcile-${{ matrix.runner }}
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: warn
