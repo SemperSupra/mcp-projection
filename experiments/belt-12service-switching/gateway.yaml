@@ -1,0 +1,60 @@
+binds:
+- port: 39200
+  listeners:
+  - routes:
+    - matches:
+        - path:
+            exact: /mcp
+      policies:
+        mcpAuthentication:
+          mode: strict
+          issuer: https://issuer.invalid/m1
+          audiences: [m1-synthetic-client]
+          jwks:
+            file: /keys/jwks.json
+          resourceMetadata:
+            resource: http://127.0.0.1:39200/mcp
+            scopesSupported: [read:all]
+            bearerMethodsSupported: [header]
+        mcpAuthorization:
+          rules:
+            - 'jwt.sub == "agent-alpha" && (jwt.belt == "read" || jwt.belt == "ops" || jwt.belt == "admin")'
+      backends:
+      - mcp:
+          targets:
+          - name: svc01
+            condition: 'jwt.belt == "read"'
+            mcp: { host: http://127.0.0.1:39301/mcp }
+          - name: svc02
+            condition: 'jwt.belt == "read"'
+            mcp: { host: http://127.0.0.1:39302/mcp }
+          - name: svc03
+            condition: 'jwt.belt == "read"'
+            mcp: { host: http://127.0.0.1:39303/mcp }
+          - name: svc04
+            condition: 'jwt.belt == "read"'
+            mcp: { host: http://127.0.0.1:39304/mcp }
+          - name: svc05
+            condition: 'jwt.belt == "ops"'
+            mcp: { host: http://127.0.0.1:39305/mcp }
+          - name: svc06
+            condition: 'jwt.belt == "ops"'
+            mcp: { host: http://127.0.0.1:39306/mcp }
+          - name: svc07
+            condition: 'jwt.belt == "ops"'
+            mcp: { host: http://127.0.0.1:39307/mcp }
+          - name: svc08
+            condition: 'jwt.belt == "ops"'
+            mcp: { host: http://127.0.0.1:39308/mcp }
+          - name: svc09
+            condition: 'jwt.belt == "admin"'
+            mcp: { host: http://127.0.0.1:39309/mcp }
+          - name: svc10
+            condition: 'jwt.belt == "admin"'
+            mcp: { host: http://127.0.0.1:39310/mcp }
+          - name: svc11
+            condition: 'jwt.belt == "admin"'
+            mcp: { host: http://127.0.0.1:39311/mcp }
+          - name: svc12
+            condition: 'jwt.belt == "admin"'
+            mcp: { host: http://127.0.0.1:39312/mcp }

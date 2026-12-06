@@ -1,0 +1,84 @@
+name: 12-service dynamic per-agent belt switching DoE
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - experiments/belt-12service-switching/**
+      - .github/workflows/belt-12service-switching.yml
+permissions:
+  contents: read
+jobs:
+  qualify:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: SemperSupra/agent-dispatch
+          ref: d72223407f0bcab79360c96d6872d18255f6f1d4
+          path: donor
+          persist-credentials: false
+      - name: Run 12-service dynamic belt switching DoE
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          mkdir -p evidence
+          sha256sum experiments/belt-12service-switching/{probe.py,gateway.yaml} experiments/belt-12service-doe/fixture_12.py .github/workflows/belt-12service-switching.yml > evidence/source.sha256
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/belt12sw.XXXXXXXX")"
+          export PYTHONPATH="$GITHUB_WORKSPACE/donor/experiments/mcp-jwt-authz"
+          export PYTHONDONTWRITEBYTECODE=1
+          owner_digest=$(python3 -c 'import hashlib; print(hashlib.sha256(b"synthetic-effect-owner-token-r31").hexdigest())')
+          srv_pid=""
+          cleanup() {
+            local rc=$?
+            set +e
+            if test "$rc" != 0; then docker logs belt-12service-switching || true; fi
+            if test -n "$srv_pid"; then kill "$srv_pid" 2>/dev/null || true; wait "$srv_pid" 2>/dev/null || true; fi
+            docker rm -f belt-12service-switching >/dev/null 2>&1 || true
+            rm -rf -- "$work"
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          cd "$work"
+          python3 "$PYTHONPATH/make_issuer.py"
+          chmod 600 private.pem token-*.txt
+          chmod 644 jwks.json
+          python3 "$GITHUB_WORKSPACE/experiments/belt-12service-doe/fixture_12.py" --work-dir "$work" --owner-digest "$owner_digest" &
+          srv_pid=$!
+          for port in $(seq 39301 39312); do
+            for i in $(seq 1 25); do curl -fsS "http://127.0.0.1:$port/health" >/dev/null && break || sleep 0.2; done
+            curl -fsS "http://127.0.0.1:$port/health" >/dev/null
+          done
+          image="cr.agentgateway.dev/agentgateway@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b"
+          docker pull "$image"
+          docker image inspect --format '{{.Id}} {{.Architecture}}' "$image" > "$GITHUB_WORKSPACE/evidence/image.txt"
+          docker run -d --name belt-12service-switching --network host --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/experiments/belt-12service-switching/gateway.yaml,target=/config.yaml,readonly" \
+            --mount "type=bind,source=$work/jwks.json,target=/keys/jwks.json,readonly" \
+            "$image" -f /config.yaml
+          ready=0
+          for i in $(seq 1 30); do
+            code=$(curl --silent --max-time 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:39200/mcp || true)
+            if [[ "$code" == 401 || "$code" == 403 || "$code" == 405 ]]; then ready=1; break; fi
+            docker inspect -f '{{.State.Running}}' belt-12service-switching | grep -qx true
+            sleep 1
+          done
+          test "$ready" = 1
+          python3 "$GITHUB_WORKSPACE/experiments/belt-12service-switching/probe.py" --out "$GITHUB_WORKSPACE/evidence/result.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: belt-12service-switching-${{ matrix.runner }}
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: warn
