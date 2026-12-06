@@ -1,0 +1,77 @@
+name: Gateway E2E effect-owner reconciliation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - experiments/gateway-reconcile-e2e/**
+      - experiments/effect-owner-reconcile/**
+      - .github/workflows/gateway-reconcile-e2e.yml
+permissions:
+  contents: read
+jobs:
+  qualify:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: SemperSupra/agent-dispatch
+          ref: d72223407f0bcab79360c96d6872d18255f6f1d4
+          path: donor
+          persist-credentials: false
+      - name: Run agentgateway E2E effect-owner reconciliation
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git -C donor rev-parse HEAD)" = d72223407f0bcab79360c96d6872d18255f6f1d4
+          mkdir -p evidence
+          python3 -m unittest discover -s experiments/effect-owner-reconcile -p 'test_*.py' -v 2>&1 | tee evidence/unit-tests.txt
+          sha256sum experiments/gateway-reconcile-e2e/{fixture.py,probe.py,gateway.yaml} experiments/effect-owner-reconcile/reconciler.py .github/workflows/gateway-reconcile-e2e.yml > evidence/source.sha256
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/reconcile-e2e.XXXXXXXX")"
+          export PYTHONPATH="$GITHUB_WORKSPACE/donor/experiments/mcp-jwt-authz"
+          export PYTHONDONTWRITEBYTECODE=1
+          cleanup() {
+            local rc=$?
+            set +e
+            docker rm -f gateway-reconcile-e2e >/dev/null 2>&1 || true
+            rm -rf -- "$work"
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          cd "$work"
+          python3 "$PYTHONPATH/make_issuer.py"
+          chmod 600 private.pem token-*.txt
+          chmod 644 jwks.json
+          image="cr.agentgateway.dev/agentgateway@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b"
+          docker pull "$image"
+          docker image inspect --format '{{.Id}} {{.Architecture}}' "$image" > "$GITHUB_WORKSPACE/evidence/image.txt"
+          docker run -d --name gateway-reconcile-e2e --network host --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/experiments/gateway-reconcile-e2e/gateway.yaml,target=/config.yaml,readonly" \
+            --mount "type=bind,source=$work/jwks.json,target=/keys/jwks.json,readonly" \
+            "$image" -f /config.yaml
+          ready=0
+          for i in $(seq 1 30); do
+            code=$(curl --silent --max-time 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:39200/mcp || true)
+            if [[ "$code" == 401 || "$code" == 403 || "$code" == 405 ]]; then ready=1; break; fi
+            docker inspect -f '{{.State.Running}}' gateway-reconcile-e2e | grep -qx true
+            sleep 1
+          done
+          test "$ready" = 1
+          python3 "$GITHUB_WORKSPACE/experiments/gateway-reconcile-e2e/probe.py" --work-dir "$work" --out "$GITHUB_WORKSPACE/evidence/result.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: gateway-reconcile-e2e-${{ matrix.runner }}
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: warn
