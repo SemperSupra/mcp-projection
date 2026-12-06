@@ -43,6 +43,7 @@ jobs:
           cleanup() {
             local rc=$?
             set +e
+            if test "$rc" != 0; then docker logs gateway-reconcile-e2e || true; fi
             docker rm -f gateway-reconcile-e2e >/dev/null 2>&1 || true
             rm -rf -- "$work"
             exit "$rc"
