@@ -85,7 +85,7 @@ def main():
             "iat": now, "exp": now + 300,
         })
         def call_tool(args, token=alpha_tok):
-            s, b = rpc("tools/call", next(SEQ), token, {"name": "reconcile_op", "arguments": args}, name="reconcile_op")
+            s, b = rpc("tools/call", next(SEQ), token, {"name": "reconcilectx_reconcile_op", "arguments": args}, name="reconcile_op")
             return parse_tool(s, b)
 
     proc = spawn()
@@ -145,7 +145,7 @@ def main():
         if not ns.direct_local:
             from modern_mcp import rpc
             s_beta, b_beta = rpc("tools/call", next(SEQ), beta_tok, {
-                "name": "reconcile_op", "arguments": {"action": "can_release", "process_stopped": True},
+                "name": "otherctx_reconcile_op", "arguments": {"action": "can_release", "process_stopped": True},
             }, name="reconcile_op")
             ck("beta_principal_denied_by_gateway", s_beta in (401, 403) or "error" in b_beta, {"http": s_beta, "body": b_beta})
     finally:

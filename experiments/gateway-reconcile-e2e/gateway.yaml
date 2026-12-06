@@ -26,3 +26,7 @@ binds:
             condition: 'jwt.sub == "alpha" && jwt.belt == "write" && jwt.client_id == "context-a2"'
             mcp:
               host: http://127.0.0.1:39102/mcp
+          - name: otherctx
+            condition: 'jwt.sub == "beta" && jwt.belt == "other" && jwt.client_id == "context-b1"'
+            mcp:
+              host: http://127.0.0.1:39103/mcp
