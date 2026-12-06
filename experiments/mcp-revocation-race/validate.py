@@ -46,6 +46,10 @@ STATES = {
     "revoked-replay": REVOKED, "replaced-resource-replay": REPLACED,
     "current-after-aba": REGRANTED, "current-after-replacement": REPLACED,
 }
+EDGE_STATUSES = {
+    "cross-context": 400, "wrong-token-principal": 400,
+    "forged-token": 401, "mismatched-header": 400,
+}
 
 
 def canonical(value):
@@ -172,11 +176,15 @@ def score(report, allow_direct=False):
 
     edge = report.get("edge", [])
     if transport == "pinned-agentgateway-sessionless":
-        labels = {"cross-context", "wrong-token-principal", "forged-token", "mismatched-header"}
+        labels = set(EDGE_STATUSES)
         need(len(edge) == 4 and {r.get("name") for r in edge} == labels, "edge-matrix")
         for row in edge:
             need(row.get("allowed") is False and row.get("native_event_delta") == 0 and row.get("effects") == 0,
                  "edge/" + str(row.get("name")) + "/denied-before-resource")
+            need(row.get("http") == EDGE_STATUSES.get(row.get("name")) and
+                 row.get("rpc_error") is True and row.get("native_context") is None and
+                 row.get("outcome") is None,
+                 "edge/" + str(row.get("name")) + "/explicit-rejection")
         need(report.get("discovery_before") == {"http": 200, "names": ["writectx_echo"]}, "discovery-before")
         need(report.get("discovery_after") == {"http": 200, "names": ["writectx_echo"]}, "stale-discovery-observation")
         denied = report.get("discovery_old_name_invoke", {})
