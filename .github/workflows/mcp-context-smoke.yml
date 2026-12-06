@@ -1,0 +1,91 @@
+name: Generic native MCP context and revocation screen
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - experiments/mcp-context-smoke/**
+      - .github/workflows/mcp-context-smoke.yml
+permissions:
+  contents: read
+jobs:
+  qualify:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: SemperSupra/agent-dispatch
+          ref: d72223407f0bcab79360c96d6872d18255f6f1d4
+          path: donor
+          persist-credentials: false
+      - name: Actual pinned gateway and three legacy resource contexts
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git -C donor rev-parse HEAD)" = d72223407f0bcab79360c96d6872d18255f6f1d4
+          mkdir -p evidence
+          sha256sum experiments/mcp-context-smoke/{fixture.py,probe.py,gateway.yaml} donor/experiments/mcp-jwt-authz/{make_issuer.py,modern_mcp.py} > evidence/source.sha256
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/context-smoke.XXXXXXXX")"
+          export SYNTHETIC_CELL_ROOT="$work"
+          export PYTHONPATH="$GITHUB_WORKSPACE/donor/experiments/mcp-jwt-authz"
+          export PYTHONDONTWRITEBYTECODE=1
+          pids=()
+          cleanup() {
+            local rc=$?
+            set +e
+            docker rm -f generic-context-smoke >/dev/null 2>&1 || true
+            for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; done
+            if docker inspect generic-context-smoke >/dev/null 2>&1; then rc=1; fi
+            rm -rf -- "$work"
+            if test -e "$work"; then rc=1; fi
+            printf '{"cleanup_exit":%d}\n' "$rc" > "$GITHUB_WORKSPACE/evidence/cleanup.json"
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          cd "$work"
+          mkdir effects
+          printf '%s\n' '{"readctx":true,"writectx":true,"otherctx":true}' > grants.json
+          python3 "$PYTHONPATH/make_issuer.py"
+          chmod 600 private.pem token-*.txt
+          fixture="$GITHUB_WORKSPACE/experiments/mcp-context-smoke/fixture.py"
+          python3 "$fixture" readctx 39101 & pids+=("$!")
+          python3 "$fixture" writectx 39102 & pids+=("$!")
+          python3 "$fixture" otherctx 39103 & pids+=("$!")
+          for port in 39101 39102 39103; do
+            for i in $(seq 1 25); do curl -fsS "http://127.0.0.1:$port/health" >/dev/null && break || sleep 1; done
+            curl -fsS "http://127.0.0.1:$port/health" >/dev/null
+          done
+          image="cr.agentgateway.dev/agentgateway@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b"
+          docker pull "$image"
+          docker image inspect --format '{{.Id}} {{.Architecture}}' "$image" > "$GITHUB_WORKSPACE/evidence/image.txt"
+          # The gateway needs only the public verification key, not the issuer private key.
+          chmod 644 jwks.json
+          docker run -d --name generic-context-smoke --network host --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/experiments/mcp-context-smoke/gateway.yaml,target=/config.yaml,readonly" \
+            --mount "type=bind,source=$work/jwks.json,target=/keys/jwks.json,readonly" \
+            "$image" -f /config.yaml
+          ready=0
+          for i in $(seq 1 30); do
+            code=$(curl --silent --max-time 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:39200/mcp || true)
+            if [[ "$code" == 401 || "$code" == 403 || "$code" == 405 ]]; then ready=1; break; fi
+            docker inspect -f '{{.State.Running}}' generic-context-smoke | grep -qx true
+            sleep 1
+          done
+          test "$ready" = 1
+          python3 "$GITHUB_WORKSPACE/experiments/mcp-context-smoke/probe.py" "$GITHUB_WORKSPACE/evidence/result.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: mcp-context-${{ matrix.runner }}
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: warn

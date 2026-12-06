@@ -1,0 +1,3 @@
+# Generic MCP context smoke
+
+Runs the pinned real Agentgateway with an ephemeral public-test ES256 issuer and three isolated loopback legacy MCP routes. Reuses the existing public sessionless client. A resource's local grant is rechecked on every invocation; the test harness revokes one context without changing the prior signed token or cached tool name. Actual fixed synthetic file effects and separate native observations distinguish allowed operations, replays, and denials. This is intentionally a bounded test fixture, not a production policy engine or credential service. No real credentials, remote provider, direct origin bypass protection, dynamic discovery correctness, distributed consistency, audit durability, or hard deadline guarantee is established.
