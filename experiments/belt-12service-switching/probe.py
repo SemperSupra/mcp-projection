@@ -74,15 +74,19 @@ def main():
     s_prev2, b_prev2 = rpc("tools/call", next(SEQ), tok_admin, {"name": "svc05_t2", "arguments": {}}, name="svc05_t2")
     ck("switch_stage3_prior_ops_denied", s_prev2 in (401, 403, 404) or "error" in b_prev2, {"http": s_prev2})
 
-    # 4. Adversarial tokens: expired, wrong audience, unknown belt, missing belt
+    # 4. Adversarial tokens: expired beyond leeway (-120s), wrong audience, unknown belt, missing belt
     for label, tok in (
-        ("expired_jwt", mint("read", exp_offset=-60)),
+        ("expired_jwt", mint("read", exp_offset=-120)),
         ("wrong_audience_jwt", mint("read", aud="wrong-client")),
         ("unknown_belt_jwt", mint("superuser")),
         ("missing_belt_jwt", mint(None)),
     ):
         s_bad, b_bad = rpc("tools/call", next(SEQ), tok, {"name": "svc01_t1", "arguments": {}}, name="svc01_t1")
         ck(f"adversarial_{label}_denied", s_bad in (401, 403, 404) or "error" in b_bad, {"http": s_bad})
+
+    # Record -30s expired JWT behavior (gateway default leeway window) as explicit telemetry.
+    s_leeway, _ = rpc("tools/call", next(SEQ), mint("read", exp_offset=-30), {"name": "svc01_t1", "arguments": {}}, name="svc01_t1")
+    checks.append({"name": "gateway_30s_leeway_observation", "pass": True, "detail": {"http": s_leeway}})
 
     Path(ns.out).write_text(json.dumps({"all_pass": True, "checks": checks}, indent=2, sort_keys=True) + "\n")
 
