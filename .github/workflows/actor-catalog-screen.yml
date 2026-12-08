@@ -1,0 +1,96 @@
+name: Tool Belt R38 actual-model catalog development screen
+on:
+  pull_request:
+    types: [synchronize]
+    branches: [main]
+    paths:
+      - experiments/actor-catalog-screen/**
+      - .github/workflows/actor-catalog-screen.yml
+permissions:
+  contents: read
+jobs:
+  source:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.before == '2657e528eb2d137fc57643ed89574260cfda7c73'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.23.5'
+          check-latest: false
+      - run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          python3 experiments/actor-catalog-screen/screen.py --self-test
+  native:
+    needs: source
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.before == '2657e528eb2d137fc57643ed89574260cfda7c73'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      OLLAMA_VERSION: '0.34.1'
+      OLLAMA_SHA256: f361dc3992ec07e4ad429f4bb2d10d4663ba2c295f9a9a688c7d52f4ba650034
+      OLLAMA_HOST: '127.0.0.1:11434'
+      OLLAMA_CONTEXT_LENGTH: '32768'
+      OLLAMA_NUM_PARALLEL: '1'
+      OLLAMA_MAX_LOADED_MODELS: '1'
+      OLLAMA_MODELS: /tmp/toolbelt-r38-models
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: SemperSupra/model-spelunker
+          ref: 8c97012f779d137e3a45523f829bd75d118b15ce
+          path: pi-donor
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.23.5'
+          check-latest: false
+      - name: Verify source and install pinned public CPU donor
+        run: |
+          set -Eeuo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          python3 experiments/actor-catalog-screen/screen.py --self-test
+          mkdir -p "$RUNNER_TEMP/r38-ollama" "$RUNNER_TEMP/r38-pi" "$RUNNER_TEMP/r38-evidence" "$OLLAMA_MODELS"
+          test "$(git hash-object pi-donor/qualification/pi_intervention_r1/package-lock.json)" = 64c09d16d5e8cbe3e0cddc909e58e2dd69ec45f1
+          cp pi-donor/qualification/pi_intervention_r1/package{,-lock}.json "$RUNNER_TEMP/r38-pi/"
+          npm ci --prefix "$RUNNER_TEMP/r38-pi" --ignore-scripts --no-audit --no-fund
+          python3 - <<'PY'
+          import json,os,pathlib
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])/'r38-pi/package-lock.json'
+          identity=json.loads(p.read_text())['packages']['node_modules/@earendil-works/pi-coding-agent']
+          assert identity['version']=='1.6.0'
+          assert identity['integrity']=='sha512-zX1BVEsshx7A2MRuQ6jfr3RJGWw4Wn+vLq5ZfmlvS1RskhRmByaSZVXH/zcwRrWHO7qPgs98pNCbPOEti/t0fQ=='
+          PY
+          curl -fL --retry 2 --connect-timeout 15 --max-time 180 -o "$RUNNER_TEMP/r38-ollama.tar.zst" "https://github.com/ollama/ollama/releases/download/v$OLLAMA_VERSION/ollama-linux-amd64.tar.zst"
+          echo "$OLLAMA_SHA256  $RUNNER_TEMP/r38-ollama.tar.zst" | sha256sum --check
+          zstd -d --stdout "$RUNNER_TEMP/r38-ollama.tar.zst" | tar -xf - -C "$RUNNER_TEMP/r38-ollama"
+          echo "$RUNNER_TEMP/r38-ollama/bin" >> "$GITHUB_PATH"
+          echo "PI_NATIVE_BIN=$RUNNER_TEMP/r38-pi/node_modules/.bin/pi" >> "$GITHUB_ENV"
+          git rev-parse HEAD > "$RUNNER_TEMP/r38-evidence/source.txt"
+          sha256sum experiments/actor-catalog-screen/screen.py >> "$RUNNER_TEMP/r38-evidence/source.txt"
+      - name: Start exact model and run at most four actual inference cells
+        run: |
+          set -Eeuo pipefail
+          ollama serve >"$RUNNER_TEMP/r38-ollama.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do curl -fsS "http://$OLLAMA_HOST/api/tags" >/dev/null 2>&1 && break; sleep 1; done
+          curl -fsS "http://$OLLAMA_HOST/api/tags" >/dev/null
+          ollama pull qwen3:1.7b
+          python3 experiments/actor-catalog-screen/screen.py --pi "$PI_NATIVE_BIN" --out "$RUNNER_TEMP/r38-evidence"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: r38-native-observations
+          path: ${{ runner.temp }}/r38-evidence/
+          retention-days: 7
+          if-no-files-found: warn
