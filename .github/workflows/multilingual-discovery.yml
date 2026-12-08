@@ -1,0 +1,42 @@
+name: Multilingual discovery and verifier screen
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - experiments/multilingual-discovery/**
+      - .github/workflows/multilingual-discovery.yml
+permissions:
+  contents: read
+jobs:
+  qualify:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Run deterministic screen
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          mkdir -p evidence
+          node --version > evidence/runtime.txt
+          sha256sum experiments/multilingual-discovery/screen.js .github/workflows/multilingual-discovery.yml > evidence/source.sha256
+          node experiments/multilingual-discovery/screen.js > evidence/result.json
+          node experiments/multilingual-discovery/screen.js > evidence/repeat.json
+          cmp evidence/result.json evidence/repeat.json
+          sha256sum evidence/result.json
+          node -e 'const x=require("./evidence/result.json"); console.log(JSON.stringify({summary:x.summary,verifier:x.verifier}))'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: multilingual-discovery-${{ matrix.runner }}
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: warn
