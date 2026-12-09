@@ -1,0 +1,19 @@
+name: Tool Belt R50 fenced epoch reconciler
+
+on:
+  pull_request:
+    paths:
+      - 'experiments/effect-owner-reconcile/**'
+      - '.github/workflows/fenced-epoch-reconcile.yml'
+  workflow_dispatch:
+
+jobs:
+  fenced-epoch-doe:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run fenced epoch reconciler DOE tests
+        run: python3 -m unittest discover -s experiments/effect-owner-reconcile -p "test_fenced_reconciler.py" -v
