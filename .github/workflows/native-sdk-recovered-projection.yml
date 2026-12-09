@@ -48,6 +48,7 @@ jobs:
           (cd sdk-donor && go build -mod=readonly -o "$RUNNER_TEMP/r46screen" ./r46screen && go mod verify)
           "$RUNNER_TEMP/r46screen" evidence/result.json
           python3 experiments/native-sdk-recovered-projection/verify.py evidence/result.json
+          python3 experiments/native-sdk-recovered-projection/verify_fixture_domain.py evidence/result.json | tee evidence/fixture-domain.json
           "$RUNNER_TEMP/r46screen" evidence/repeat.json
           cmp evidence/result.json evidence/repeat.json
           sha256sum evidence/result.json
