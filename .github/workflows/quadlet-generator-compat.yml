@@ -1,0 +1,45 @@
+name: Public synthetic Quadlet generator compatibility
+on:
+  pull_request:
+    paths:
+      - experiments/quadlet-generator/**
+      - .github/workflows/quadlet-generator-compat.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  generator:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+          - runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - name: Fetch public synthetic fixture only
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install Podman from public Ubuntu packages when needed
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v podman >/dev/null; then
+            sudo apt-get update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends podman
+          fi
+          podman --version
+      - name: Qualify generator without creating service or container
+        shell: bash
+        run: bash experiments/quadlet-generator/run.sh
+      - name: Report exact public source and runner
+        if: always()
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          RUNNER_CLASS: ${{ matrix.runner }}
+        run: |
+          printf 'QUADLET_QUAL source=%s runner=%s checked_out=%s\n' "$SOURCE_SHA" "$RUNNER_CLASS" "$(git rev-parse HEAD)"
