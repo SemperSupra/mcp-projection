@@ -32,4 +32,7 @@ done
 if grep -Eq -- '--publish(=|[[:space:]])0\.0\.0\.0:' "$out/generator.log"; then
   echo "UNEXPECTED_PUBLIC_LISTENER"; exit 25
 fi
-echo "QUADLET_GENERATOR_SOURCE_CONFORMANCE=PASS"
+if ! grep -Fq -- '--sdnotify=container' "$out/generator.log"; then
+  echo "CONTAINER_READY_NOTIFY_UNSUPPORTED"; exit 26
+fi
+echo "QUADLET_GENERATOR_SOURCE_CONFORMANCE=PASS_APP_NOTIFY"

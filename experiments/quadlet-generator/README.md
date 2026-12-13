@@ -11,3 +11,9 @@ This is generator compatibility only, not proof of actual rootless service lifec
 ## First observed native failure
 
 [Run 49085466775](https://github.com/SemperSupra/mcp-projection/actions/runs/49085466775) on Ubuntu 24.04 x64 and arm64 installed Podman 4.9.3; its user generator REJECTED `[Container] Memory=128m` as `unsupported key 'Memory' in group 'Container'`. This failure is retained, not counted as success. The second rep moves memory enforcement to systemd `[Service] MemoryMax=128M`, which needs independent native proof. The actual Oracle Podman version and cgroup v2 remain UNKNOWN.
+
+## Semantic readiness correction
+
+Second [run 49085535184](https://github.com/SemperSupra/mcp-projection/actions/runs/49085535184) passed structural generation on both Podman 4.9.3 x64/ARM64 after using systemd `[Service] MemoryMax=128M`. However, generator emitted `--sdnotify=conmon` despite input `Notify=healthy`, which means **container launch**, not verified health, controls systemd readiness on this version. Podman v4.9.3 documentation documents only `Notify=true` as `--sdnotify=container`; v5.0+ documents `Notify=healthy`. See https://docs.podman.io/en/v4.9.3/markdown/podman-systemd.unit.5.html and https://docs.podman.io/en/v5.2.0/markdown/podman-systemd.unit.5.html .
+
+Third rep changes `Notify=true` and asserts actual generated `--sdnotify=container` for the older-compatible application-originated readiness path. The Go **application must actually emit systemd READY only after preflight** before this can qualify a self-updater; source-only generator PASS never proves runtime readiness or rollback. The Oracle Podman version is still unobserved. Never present `Notify=healthy` with `--sdnotify=conmon` as health-based readiness.

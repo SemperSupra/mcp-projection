@@ -12,7 +12,8 @@ DropCapability=all
 User=10001:10001
 PidsLimit=64
 LogDriver=journald
-Notify=healthy
+# On older Podman this must be application-originated, not conmon startup.
+Notify=true
 HealthCmd=/bin/sh -c 'test -f /etc/alpine-release'
 HealthInterval=15s
 HealthTimeout=3s
