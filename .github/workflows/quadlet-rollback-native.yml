@@ -1,0 +1,47 @@
+name: Public synthetic controlled Quadlet rollback
+on:
+  pull_request:
+    types: [opened, synchronize]
+    paths:
+      - experiments/quadlet-rollback/**
+      - .github/workflows/quadlet-rollback-native.yml
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/quadlet-controlled-rollback-20261213'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact candidate and original public fixture
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object experiments/quadlet-lifecycle/main.go)" = 8d4de6692834fb18b93d19d47cb92caaa7fe2d4f
+          test "$(git hash-object experiments/quadlet-lifecycle/Containerfile)" = a1cfab4954b9fc582aca9e2e38e61ab8579a3dfa
+          bash -n experiments/quadlet-rollback/run.sh
+          go version
+      - name: Install public Podman if missing
+        run: |
+          set -euo pipefail
+          if ! command -v podman >/dev/null; then
+            sudo apt-get update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends podman
+          fi
+      - name: Exercise controlled rollback and independently observe retirement
+        run: bash experiments/quadlet-rollback/run.sh
+      - name: Exact candidate receipt
+        if: always()
+        run: printf 'CONTROLLED_ROLLBACK_SOURCE=%s\n' "$(git rev-parse HEAD)"
