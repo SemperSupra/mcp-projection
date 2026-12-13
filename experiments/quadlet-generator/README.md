@@ -1,6 +1,6 @@
 # Public-safe Podman Quadlet generator qualification
 
-Authority: MCP Projection dev [#187](https://github.com/SemperSupra/mcp-projection-dev/issues/187) G5; independent consumer is GHOPS private IaC #757/#767.
+This independently scoped, original public-only compatibility fixture has its private workset authorization and consumer coordination recorded outside this repository.
 
 Original synthetic Quadlet and generator-check script only. Real Podman/systemd generator is exercised *without* starting a container, pulling images, mounting secrets, accessing a network listener or touching an Oracle host. No private GHOPS source, operational secrets or real host settings are included.
 
