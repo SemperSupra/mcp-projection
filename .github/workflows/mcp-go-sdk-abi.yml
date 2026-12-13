@@ -1,0 +1,56 @@
+name: Public Go MCP ABI qualification
+on:
+  pull_request:
+    paths:
+      - experiments/mcp-go-sdk-abi/**
+      - .github/workflows/mcp-go-sdk-abi.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  abi:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+          - runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - name: Fetch public fixture only
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Pin Go toolchain
+        uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00
+        with:
+          go-version: '1.23.2'
+          cache: false
+      - name: Public source and runner identity
+        shell: bash
+        env:
+          SOURCE_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          echo "source_head_sha=$SOURCE_HEAD_SHA"
+          echo "checked_out_sha=$(git rev-parse HEAD)"
+          uname -m
+          go version
+      - name: Compile SDK and run adversarial unit tests
+        working-directory: experiments/mcp-go-sdk-abi
+        shell: bash
+        run: |
+          set -euo pipefail
+          go mod tidy
+          go test -race -count=1 -v ./...
+          go vet ./...
+          GOOS=linux GOARCH=arm64 go build ./...
+      - name: Finish public-only receipt
+        if: always()
+        shell: bash
+        env:
+          SOURCE_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          RUNNER_CLASS: ${{ matrix.runner }}
+        run: |
+          printf 'QUALIFICATION_PROBE source=%s runner=%s checkout=%s\n' "$SOURCE_HEAD_SHA" "$RUNNER_CLASS" "$(git rev-parse HEAD)"
