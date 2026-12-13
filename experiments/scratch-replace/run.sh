@@ -12,16 +12,26 @@ image="localhost/public-scratch-probe:v1"
 podman build --format oci -t "$image" -f Containerfile .
 volume="public-scratch-probe-$(printenv GITHUB_RUN_ID || echo local)-$(printenv GITHUB_RUN_ATTEMPT || echo 1)-$arch"
 cleanup(){
+  podman rm -f public-scratch-first public-scratch-second >/dev/null 2>&1 || true
   podman volume rm --force "$volume" >/dev/null 2>&1 || true
   podman rmi "$image" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 podman volume create "$volume" >/dev/null
 run_container(){
-  podman run --rm --network none --read-only --cap-drop all --security-opt no-new-privileges --pids-limit 32 --memory 128m --user 10001:10001 -v "$volume:/state:U" "$@"
+  podman run --network none --read-only --cap-drop all --security-opt no-new-privileges --pids-limit 32 --memory 128m --user 10001:10001 -v "$volume:/state:U" "$@"
 }
-run_container --name public-scratch-first --cidfile ./bin/first.cid "$image" initialize > bin/first.json
-run_container --name public-scratch-second --cidfile ./bin/second.cid "$image" verify > bin/second.json
+run_container --name public-scratch-first "$image" initialize > bin/first.json
+podman inspect --format '{{.Id}}' public-scratch-first > bin/first.cid
+podman rm public-scratch-first >/dev/null
+# Evidence of full container retirement before restoration of same volume.
+if podman inspect public-scratch-first >/dev/null 2>&1; then
+  echo "FIRST_CONTAINER_NOT_RETIRED" >&2
+  exit 7
+fi
+run_container --name public-scratch-second "$image" verify > bin/second.json
+podman inspect --format '{{.Id}}' public-scratch-second > bin/second.cid
+podman rm public-scratch-second >/dev/null
 python3 - <<'PY'
 import json
 from pathlib import Path
