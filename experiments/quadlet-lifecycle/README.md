@@ -1,6 +1,6 @@
 # Original synthetic Quadlet systemd-user lifecycle
 
-Authority: [MCP Projection dev #189](https://github.com/SemperSupra/mcp-projection-dev/issues/189). Consumer: private GHOPS DLE #757. This repository contains **only original synthetic source**, no protected GHOPS code, user data, account credentials, or deployment names.
+Original public-only fixture. Its private approval and consumer worksets remain outside this repository. This repository contains **only original synthetic source**, no protected application code, user data, account credentials, or deployment names.
 
 The fixture builds a minimal static Go server and scratch OCI image. On ephemeral **standard public GitHub Actions** Ubuntu x64/ARM64 runners, it first detects whether the **actual current user** has a systemd user manager and whether `podman auto-update` supports `--filter`. It never uses an unfiltered auto-update invocation or attempts to provision a new host user manager. If native `systemctl --user` is unavailable, the job reports `SYSTEMD_USER_MANAGER_UNAVAILABLE` and fails rather than claiming success.
 
