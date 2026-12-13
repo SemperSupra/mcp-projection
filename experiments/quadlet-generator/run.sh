@@ -23,7 +23,7 @@ set -e
 cat "$out/generator.log"
 if test "$rc" -ne 0; then echo "GENERATOR_FAILURE:$rc"; exit "$rc"; fi
 grep -q 'public-quadlet-fixture' "$out/generator.log" || { echo "MISSING_UNIT"; exit 23; }
-for token in 'quay.io/libpod/alpine' 'io.containers.autoupdate' '127.0.0.1:19090' '128m'; do
+for token in 'quay.io/libpod/alpine' 'io.containers.autoupdate' '127.0.0.1:19090' 'MemoryMax=128M'; do
   if ! grep -Fq "$token" "$out/generator.log"; then
     echo "MISSING_GENERATED_TOKEN:$token"
     exit 24

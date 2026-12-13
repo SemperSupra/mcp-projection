@@ -10,7 +10,6 @@ ReadOnly=true
 NoNewPrivileges=true
 DropCapability=all
 User=10001:10001
-Memory=128m
 PidsLimit=64
 LogDriver=journald
 Notify=healthy
@@ -24,6 +23,7 @@ Tmpfs=/tmp:rw,noexec,nosuid,size=16m
 Volume=public-quadlet-fixture-state:/var/lib/example:U
 Secret=public-quadlet-example,type=mount,uid=10001,gid=10001,mode=0400
 [Service]
+MemoryMax=128M
 CPUQuota=20%
 TasksMax=64
 Restart=on-failure
