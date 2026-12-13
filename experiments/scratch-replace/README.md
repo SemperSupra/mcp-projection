@@ -1,6 +1,6 @@
 # Public synthetic disposable scratch-container RDT&E
 
-Owner [MCP Projection dev #188](https://github.com/SemperSupra/mcp-projection-dev/issues/188), private GHOPS R7 consumer IaC #757/#769.
+This original public-only fixture keeps its private approval and consumer worksets outside this repository.
 
 This original, fully public-safe test compiles a static Go binary into a scratch OCI image, starts two independently created rootless Podman containers sequentially, and checks that an external named volume preserves a uniquely initialized state sentinel after the first container has been removed. The root filesystem is read-only, network disabled, capabilities dropped, the runtime UID is 10001, memory and PID limits are requested, and no secret mounts exist.
 
