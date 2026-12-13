@@ -46,6 +46,24 @@ jobs:
           go test -race -count=1 -v ./...
           go vet ./...
           GOOS=linux GOARCH=arm64 go build ./...
+      - name: Package original public SDK dependencies for offline private-workcell linking
+        if: matrix.runner == 'ubuntu-24.04'
+        working-directory: experiments/mcp-go-sdk-abi
+        shell: bash
+        run: |
+          set -euo pipefail
+          go mod vendor
+          test -s vendor/modules.txt
+          tar -czf "$RUNNER_TEMP/mcp-go-sdk-v1.2.0-vendor.tgz" go.mod go.sum vendor
+          sha256sum "$RUNNER_TEMP/mcp-go-sdk-v1.2.0-vendor.tgz"
+      - name: Upload public SDK dependency-only bundle
+        if: matrix.runner == 'ubuntu-24.04'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: public-mcp-go-sdk-v1.2.0-vendor
+          path: ${{ runner.temp }}/mcp-go-sdk-v1.2.0-vendor.tgz
+          if-no-files-found: error
+          retention-days: 3
       - name: Finish public-only receipt
         if: always()
         shell: bash
