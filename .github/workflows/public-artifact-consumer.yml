@@ -1,0 +1,107 @@
+name: Public artifact consumer qualification
+on:
+  pull_request:
+    types: [opened, synchronize]
+    paths:
+      - .github/workflows/public-artifact-consumer.yml
+permissions:
+  actions: read
+  contents: read
+jobs:
+  consumer:
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/public-artifact-consumer-20261214'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            artifact: '16724585463'
+            sha: '2704b5b46d7def718f06d9385875d860f3e07a07998f2060b25e1878a08b7a96'
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+            artifact: '16723654080'
+            sha: 'd39de3e6ef7b77d4a2d1be068b903fe5063d441b6c5827a7e2a73f8f27647755'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    steps:
+      - name: Fetch immutable public producer artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ matrix.artifact }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/consumer" "$RUNNER_TEMP/evidence"
+          api="https://api.github.com/repos/SemperSupra/mcp-projection/actions/artifacts/$ARTIFACT_ID"
+          curl --silent --show-error --fail --max-time 30 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "$api" -o "$RUNNER_TEMP/consumer/meta.json"
+          curl --silent --show-error --fail --location --max-time 90 -H "Authorization: Bearer $GH_TOKEN" "$api/zip" -o "$RUNNER_TEMP/consumer/producer.zip"
+      - name: Validate archive identity and safe exact payload
+        env:
+          EXPECTED_SHA: ${{ matrix.sha }}
+          ARTIFACT_ID: ${{ matrix.artifact }}
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/consumer"
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, re, stat, zipfile
+          root=pathlib.Path('.')
+          meta=json.loads((root/'meta.json').read_text())
+          sha=os.environ['EXPECTED_SHA']
+          assert str(meta['id'])==os.environ['ARTIFACT_ID']
+          assert meta['workflow_run']['id']==49228353052
+          assert meta['workflow_run']['head_sha']=='bafc798c5eaa857e4ee12ebdf2670ac0c88bc5af'
+          assert meta['digest']=='sha256:'+sha and not meta['expired']
+          raw=(root/'producer.zip').read_bytes()
+          def verify(data): return hashlib.sha256(data).hexdigest()==sha
+          assert verify(raw)
+          assert not verify(raw[:-1]+bytes([raw[-1]^1]))
+          allowed={'composition.test','result.txt','provenance.txt','SHA256SUMS'}
+          with zipfile.ZipFile(root/'producer.zip') as z:
+              entries=z.infolist()
+              assert len(entries)==4 and {i.filename for i in entries}==allowed
+              assert sum(i.file_size for i in entries)<100*1024*1024
+              for i in entries:
+                  assert not i.is_dir() and not stat.S_ISLNK(i.external_attr>>16)
+                  (root/i.filename).write_bytes(z.read(i))
+          manifest={}
+          for line in (root/'SHA256SUMS').read_text().splitlines():
+              m=re.fullmatch(r'([a-f0-9]{64})  (composition\.test|result\.txt|provenance\.txt)',line)
+              assert m and m[2] not in manifest
+              manifest[m[2]]=m[1]
+          assert set(manifest)==allowed-{'SHA256SUMS'}
+          for name,digest in manifest.items():
+              assert hashlib.sha256((root/name).read_bytes()).hexdigest()==digest
+          provenance=(root/'provenance.txt').read_text().splitlines()
+          assert 'fixture=bafc798c5eaa857e4ee12ebdf2670ac0c88bc5af' in provenance
+          assert 'upstream=028bb33f610e482a2effb03dc6e7cc5584638fc1' in provenance
+          assert 'architecture='+os.environ['EXPECTED_ARCH'] in provenance
+          receipt={'producer_run':49228353052,'producer_head':'bafc798c5eaa857e4ee12ebdf2670ac0c88bc5af','artifact_id':int(os.environ['ARTIFACT_ID']),'archive_sha256':sha,'architecture':os.environ['EXPECTED_ARCH'],'files':manifest,'tamper_rejected':True,'archive_verified':True}
+          pathlib.Path(os.environ['RUNNER_TEMP'],'evidence','verification.json').write_text(json.dumps(receipt,indent=2)+'\n')
+          print('ARCHIVE_IDENTITY=PASS TAMPER_REJECTED=PASS EXACT_PAYLOAD=PASS FILE_DIGESTS=PASS')
+          PY
+      - name: Execute the delivered binary on a fresh native consumer
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+          cd "$RUNNER_TEMP/consumer"
+          chmod 0700 composition.test
+          mkdir -p "$RUNNER_TEMP/consumer-home"
+          file composition.test | tee "$RUNNER_TEMP/evidence/binary-type.txt"
+          env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP/consumer-home" timeout 100s ./composition.test -test.run '^TestPublicSyntheticMCPComposition$' -test.v -test.timeout=90s | tee "$RUNNER_TEMP/evidence/native-execution.txt"
+          grep -q '^--- PASS: TestPublicSyntheticMCPComposition ' "$RUNNER_TEMP/evidence/native-execution.txt"
+          grep -q 'ACTUAL_LOOPBACK_CALLBACK=PASS WRONG_AND_DUPLICATE_STATE=PASS CALLBACK_REPLAY_DENIED=PASS MCP_401_AUTH_INITIALIZE_LIST_CALL=PASS UNAUNTHENTICATED_DENIAL=PASS' "$RUNNER_TEMP/evidence/native-execution.txt"
+          cd "$RUNNER_TEMP/evidence"
+          sha256sum verification.json binary-type.txt native-execution.txt > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          echo 'FRESH_NATIVE_CONSUMER=PASS'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: consumer-evidence-${{ matrix.runner }}
+          path: ${{ runner.temp }}/evidence/
+          if-no-files-found: error
+          retention-days: 7
