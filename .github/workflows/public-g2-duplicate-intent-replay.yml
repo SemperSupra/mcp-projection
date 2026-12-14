@@ -1,0 +1,69 @@
+name: Public G2 duplicate intent replay screen
+on:
+  push:
+    branches:
+      - test/public-g2-duplicate-intent-replay-20261214
+    paths:
+      - experiments/g2-duplicate-intent-replay/**
+      - .github/workflows/public-g2-duplicate-intent-replay.yml
+permissions:
+  contents: read
+jobs:
+  duplicate-intent-replay:
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.repository.private == false
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: SemperSupra/mcp-projection
+          ref: e8d35cd15a60e7e3db2533205160cb2de7fafec3
+          persist-credentials: false
+          path: candidate
+      - name: Pin both workspaces and native runner
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          test "$(git -C candidate rev-parse HEAD)" = e8d35cd15a60e7e3db2533205160cb2de7fafec3
+          python3 -m py_compile candidate/experiments/g2-extauthz-durable-intent/run.py
+          python3 -m py_compile experiments/g2-duplicate-intent-replay/screen.py
+          python3 -m py_compile experiments/g2-duplicate-intent-replay/verify.py
+          if test "$ARCH" = arm64; then
+            test "$(uname -m)" = aarch64
+          else
+            test "$(uname -m)" = x86_64
+          fi
+          python3 --version
+          uname -a
+          echo G2_DUPLICATE_REPLAY_SOURCE_AND_NATIVE_RUNNER=PASS
+      - name: Send the identical generated call twice
+        continue-on-error: true
+        run: python3 experiments/g2-duplicate-intent-replay/screen.py
+      - name: Independently verify result and checksum
+        run: |
+          set -euo pipefail
+          test -f out/receipt.json
+          sha256sum out/receipt.json > out/SHA256SUMS
+          python3 experiments/g2-duplicate-intent-replay/verify.py
+          (cd out && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: toolbelt-g2-duplicate-intent-replay-${{ matrix.arch }}
+          path: out/
+          if-no-files-found: warn
+          retention-days: 7
