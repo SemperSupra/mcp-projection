@@ -62,8 +62,10 @@ func scanUniqueJSON(dec *json.Decoder) error {
    token,err:=dec.Token()
    key,ok:=token.(string)
    if err!=nil||!ok {return fail("INVALID_STATE_JSON")}
-   if seen[key] {return fail("DUPLICATE_STATE_KEY")}
-   seen[key]=true
+   folded:=strings.ToLower(key)
+   if seen[folded] {return fail("DUPLICATE_STATE_KEY")}
+   if key!=folded {return fail("NONCANONICAL_STATE_KEY")}
+   seen[folded]=true
    if err:=scanUniqueJSON(dec);err!=nil {return err}
   }
   end,err:=dec.Token()
