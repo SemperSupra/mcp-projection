@@ -213,14 +213,23 @@ def main():
             status,payload,sid=gateway.initialize(tokens["alpha"])
             check("native_alpha_jwt_and_extauthz_initialize",status==200 and bool(sid))
             status,tool_list=gateway.discover(tokens["alpha"],sid)
-            check("native_twenty_alpha_catalog_with_extauthz",
-                  status==200 and len(tool_list)==20 and
-                  "research_search" in {x["name"] for x in tool_list})
+            alpha_wanted=sorted(x.replace(".", "_",1) for x in allowed.get("alpha",[]))
+            alpha_actual=sorted(x["name"] for x in tool_list)
+            receipt["alpha_catalog"]={"status":status,"count":len(alpha_actual),
+                                       "expected_count":len(alpha_wanted),
+                                       "research_search_exposed":"research_search" in alpha_actual}
+            check("native_exact_alpha_policy_catalog_with_extauthz",
+                  status==200 and alpha_actual==alpha_wanted and
+                  "research_search" in alpha_actual)
             beta_code,beta_payload,beta_sid=gateway.initialize(tokens["beta"])
             check("native_beta_jwt_and_extauthz_initialize",beta_code==200 and bool(beta_sid))
             beta_code,beta_tools=gateway.discover(tokens["beta"],beta_sid)
-            check("native_beta_operations_catalog_with_extauthz",
-                  beta_code==200 and len(beta_tools)==20)
+            beta_wanted=sorted(x.replace(".", "_",1) for x in allowed.get("beta",[]))
+            beta_actual=sorted(x["name"] for x in beta_tools)
+            receipt["beta_catalog"]={"status":beta_code,"count":len(beta_actual),
+                                      "expected_count":len(beta_wanted)}
+            check("native_exact_beta_policy_catalog_with_extauthz",
+                  beta_code==200 and beta_actual==beta_wanted)
             def effects():
                 return g1.receipt_counts(logs)
             def call(token,session,ident,name="research_search",svc="research"):
