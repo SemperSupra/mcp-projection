@@ -49,5 +49,5 @@ jobs:
           go test -race -count=1 -timeout=90s -v -run '^TestPublicSyntheticPrincipalSessionIsolation$' ./mcp | tee "$RUNNER_TEMP/session-isolation.txt"
           grep -q '^--- PASS: TestPublicSyntheticPrincipalSessionIsolation ' "$RUNNER_TEMP/session-isolation.txt"
           grep -q 'CONCURRENT_OWN_SESSIONS=PASS EFFECTS=2' "$RUNNER_TEMP/session-isolation.txt"
-          grep -q 'REPLACEMENT_GRANT_RECOVERY=PASS FINAL_EFFECTS_A=1_B=2' "$RUNNER_TEMP/session-isolation.txt"
+          grep -q 'REPLACEMENT_GRANT_NEW_SESSION_RECOVERY=PASS OLD_SESSION_FAIL_CLOSED=PASS FINAL_EFFECTS_A=1_B=2' "$RUNNER_TEMP/session-isolation.txt"
           git diff --exit-code -- go.mod go.sum
