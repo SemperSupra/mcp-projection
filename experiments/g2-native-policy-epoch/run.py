@@ -103,8 +103,9 @@ def main():
     parser.add_argument("--out", type=pathlib.Path, required=True)
     args = parser.parse_args()
     out = args.out.resolve()
+    donor = args.donor.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    sys.path.insert(0, str(args.donor.resolve() / "experiments/mcp-toolbelt-timeline"))
+    sys.path.insert(0, str(donor / "experiments/mcp-toolbelt-timeline"))
     import qualify as gateway
     sys.path.insert(0, str(args.oracle.resolve() / "experiments/mcp-toolbelt-bakeoff"))
     import qualification_oracle as oracle
@@ -160,7 +161,7 @@ def main():
                   len(discovered) == len(set(discovered)) == 60 and
                   set(discovered) == set(oracle.ALL))
             subprocess.run(
-                [sys.executable, str(args.donor.resolve() /
+                [sys.executable, str(donor /
                  "experiments/mcp-jwt-authz/make_issuer.py")],
                 check=True, timeout=15,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
