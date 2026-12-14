@@ -116,8 +116,15 @@ type report struct {
 func (r repository) valid() bool {
  return r.ID==repoID && r.FullName==repoName && r.Visibility=="public" && !r.Private && !r.Archived
 }
+// GitHub's embedded workflow_run.repository is a reduced repository shape and
+// may omit visibility. Only call this AFTER independently verifying the full
+// GET /repos identity with explicit public visibility via valid() above.
+func (r repository) runIdentityValid() bool {
+ return r.ID==repoID && r.FullName==repoName && !r.Private && !r.Archived &&
+  (r.Visibility=="" || r.Visibility=="public")
+}
 func validateRun(w expected,r run, j jobList, a artifactList)(row,error){
- if r.ID!=w.ID || r.HeadSHA!=w.SHA || r.Status!="completed" || r.Conclusion!=w.Conclusion || r.Event!="pull_request" || !r.Repository.valid() {
+ if r.ID!=w.ID || r.HeadSHA!=w.SHA || r.Status!="completed" || r.Conclusion!=w.Conclusion || r.Event!="pull_request" || !r.Repository.runIdentityValid() {
   return row{},errors.New("run identity, visibility, SHA, event, or conclusion mismatch")
  }
  wantedURL:=fmt.Sprintf("https://github.com/SemperSupra/mcp-projection/actions/runs/%d",w.ID)

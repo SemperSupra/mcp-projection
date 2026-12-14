@@ -72,3 +72,20 @@ func TestNativeOutputArtifactAndEscaping(t *testing.T){
   if name=="board.png"&&string(data[:4])!="\x89PNG"{t.Fatal("PNG signature incorrect")}
  }
 }
+
+func TestExplicitRootPublicVisibilityAndAbbreviatedRunIdentity(t *testing.T){
+ full:=repository{ID:repoID,FullName:repoName,Visibility:"public"}
+ if !full.valid(){t.Fatal("valid root denied")}
+ reduced:=full
+ reduced.Visibility=""
+ if !reduced.runIdentityValid() {t.Fatal("GitHub abbreviated run repo wrongly rejected")}
+ if reduced.valid() {t.Fatal("missing explicit root visibility accepted")}
+ for _,bad:=range []repository{
+  {ID:repoID,FullName:repoName,Visibility:"internal"},
+  {ID:repoID,FullName:repoName,Visibility:"private",Private:true},
+  {ID:repoID+1,FullName:repoName,Visibility:"public"},
+  {ID:repoID,FullName:repoName,Visibility:"public",Archived:true},
+ }{
+  if bad.valid()||bad.runIdentityValid(){t.Fatalf("invalid repository admitted: %+v",bad)}
+ }
+}
