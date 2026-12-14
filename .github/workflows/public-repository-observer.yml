@@ -9,7 +9,7 @@ permissions:
   contents: read
 jobs:
   product:
-    if: github.repository == 'SemperSupra/mcp-projection' && github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/public-repository-observer-product-20261214'
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/issue-192-observer-auth-provenance'
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -40,7 +40,11 @@ jobs:
           RUNNER_CLASS: ${{ matrix.runner }}
           PUBLIC_JOB_TOKEN: ${{ github.token }}
         shell: bash
-        run: bash produce.sh run
+        run: |
+          bash produce.sh run
+          grep -Fq 'job-scoped read-only token' "$RUNNER_TEMP/public-observer-product/report.svg"
+          grep -Fq 'Authentication: job-scoped read-only token' "$RUNNER_TEMP/public-observer-product/index.html"
+          echo 'VISUAL_AUTH_PROVENANCE=PASS'
       - name: Verify retirement before artifact upload
         id: retire
         if: always()
