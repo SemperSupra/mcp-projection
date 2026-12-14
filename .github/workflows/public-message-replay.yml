@@ -1,0 +1,59 @@
+name: Public native message replay proof
+on:
+  pull_request:
+    types: [opened, synchronize]
+    paths:
+      - experiments/public-message-replay/**
+      - .github/workflows/public-message-replay.yml
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/public-message-replay-20261214'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute native transaction proof
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+          out="$RUNNER_TEMP/public-message-replay"
+          ulimit -c 0
+          python3 -m py_compile experiments/public-message-replay/replay_proof.py
+          timeout 90s python3 experiments/public-message-replay/replay_proof.py "$out"
+          printf 'source=%s\narchitecture=%s\n' "$EXPECTED_HEAD" "$(uname -m)" > "$out/provenance.txt"
+          python3 --version >> "$out/provenance.txt"
+          sha256sum experiments/public-message-replay/replay_proof.py >> "$out/provenance.txt"
+          if command -v google-chrome >/dev/null; then
+            timeout 30s google-chrome --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --no-first-run --window-size=1280,900 --screenshot="$out/preview.png" "file://$out/index.html" >/dev/null 2>&1
+            test -s "$out/preview.png"
+            echo BROWSER_SCREENSHOT=PASS
+          else
+            echo BROWSER_SCREENSHOT=UNAVAILABLE
+          fi
+          cd "$out"
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | LC_ALL=C sort | xargs -r sha256sum > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: message-replay-proof-${{ matrix.runner }}
+          path: ${{ runner.temp }}/public-message-replay/
+          if-no-files-found: error
+          retention-days: 7
