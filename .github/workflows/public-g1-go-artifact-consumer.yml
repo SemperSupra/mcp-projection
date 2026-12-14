@@ -74,7 +74,7 @@ jobs:
                   (root/x.filename).write_bytes(archive.read(x))
           manifest={}
           for line in (root/'SHA256SUMS').read_text().splitlines():
-              m=re.fullmatch(r'([a-f0-9]{64})  \./([A-Za-z0-9._-]+)',line)
+              m=re.fullmatch(r'([a-f0-9]{64})  (?:\./)?([A-Za-z0-9._-]+)',line)
               assert m is not None and m[2] not in manifest
               manifest[m[2]]=m[1]
           assert set(manifest)==allowed-{'SHA256SUMS'}
