@@ -7,6 +7,7 @@ request-time editing/revocation. Keys are not native durable Tool Belt objects.
 """
 import argparse
 import base64
+import re
 import concurrent.futures
 import csv
 import hashlib
@@ -102,7 +103,7 @@ def main():
                 "service":service,"tool":name,
                 "target_effect_delta":after[service]-before[service]}
     # Disposable database is the observed provider sink, not a mock sink.
-    PG_IMAGE="pgvector/pgvector:pg17"
+    PG_IMAGE="docker.io/pgvector/pgvector@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061"
     PG_CONTAINER="toolbelt-public-mcphub-postgres"
     PG_NETWORK="toolbelt-public-mcphub-audit-net"
     pg_started=False
@@ -162,6 +163,54 @@ def main():
                     break
                 time.sleep(1)
             check("g2_postgres_ready",pg_ready)
+            # Stage A: qualify the real PostgreSQL trigger/SQLSTATE before
+            # allowing the vendor MCPHub invocation under activity fault.
+            def pgsql(sql, fail_allowed=False):
+                return m.check_cli("docker","exec",PG_CONTAINER,
+                        "psql","-U","mcphub","-d","mcphub",
+                        "-v","ON_ERROR_STOP=1","-v","VERBOSITY=sqlstate",
+                        "-At","-c",sql,timeout=12)
+            def sqlstate(run):
+                # The only retained SQL failure diagnostic is five-character SQLSTATE.
+                match=re.search(r"(?:ERROR|FATAL)\s*:\s*([0-9A-Z]{5})\b",
+                                run.stderr or "")
+                return match.group(1) if match else "NOT_OBSERVED"
+            dollar=chr(36)*2
+            func_sql=(
+                "CREATE OR REPLACE FUNCTION public.tb_g2_reject_activity() "
+                "RETURNS trigger LANGUAGE plpgsql AS "+dollar+
+                " BEGIN RAISE EXCEPTION USING ERRCODE = 'P0001', "
+                "MESSAGE = 'SYNTHETIC_G2_ACTIVITY_INSERT_BLOCK'; END; "+
+                dollar+";")
+            pretable=pgsql("CREATE TABLE public.tb_g2_preflight "
+                           "(id integer primary key);")
+            check("g2_preflight_real_table_created",
+                  pretable.returncode==0,{"sqlstate":sqlstate(pretable)})
+            prefunc=pgsql(func_sql)
+            check("g2_preflight_real_function_created",
+                  prefunc.returncode==0,{"sqlstate":sqlstate(prefunc)})
+            pretrigger=pgsql(
+                "CREATE TRIGGER tb_g2_audit_preflight_denied "
+                "BEFORE INSERT ON public.tb_g2_preflight "
+                "FOR EACH ROW EXECUTE FUNCTION public.tb_g2_reject_activity();")
+            check("g2_preflight_real_trigger_created",
+                  pretrigger.returncode==0,{"sqlstate":sqlstate(pretrigger)})
+            pre_canary=pgsql("INSERT INTO public.tb_g2_preflight(id) VALUES(1);",
+                             fail_allowed=True)
+            pre_sqlstate=sqlstate(pre_canary)
+            check("g2_preflight_real_insert_rejected_P0001",
+                  pre_canary.returncode!=0 and pre_sqlstate=="P0001",
+                  {"sqlstate":pre_sqlstate})
+            row_canary=pgsql("SELECT COUNT(*) FROM public.tb_g2_preflight;")
+            check("g2_preflight_zero_insert_effect",
+                  row_canary.returncode==0 and
+                  row_canary.stdout.strip()=="0")
+            predrop=pgsql("DROP TABLE public.tb_g2_preflight; "
+                          "DROP FUNCTION public.tb_g2_reject_activity();")
+            check("g2_preflight_synthetic_fixtures_retired",
+                  predrop.returncode==0,{"sqlstate":sqlstate(predrop)})
+            state["pg_preflight"]={"passed":True,"actual_sqlstate":pre_sqlstate,
+                 "probed_real_postgres":True,"temporary_object_cleanup":True}
             db_url="postgresql://mcphub:"+db_pw+"@pg:5432/mcphub"
             password=secrets.token_urlsafe(27)
             jwt=secrets.token_urlsafe(42)
