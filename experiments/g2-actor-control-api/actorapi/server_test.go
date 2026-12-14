@@ -10,7 +10,6 @@ import (
  "encoding/json"
  "fmt"
  "io"
- "math/big"
  "net/http"
  "net/http/httptest"
  "os"
