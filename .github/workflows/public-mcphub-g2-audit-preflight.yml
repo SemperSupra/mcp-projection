@@ -147,17 +147,17 @@ jobs:
             timeout 30s google-chrome --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --no-first-run --window-size=1440,1000 --screenshot="$PWD/audit_fault_preview.png" "file://$PWD/audit_fault.html" >/dev/null 2>&1
             python3 - <<'PY'
           import pathlib,struct
-          b=pathlib.Path('preview.png').read_bytes()
+          b=pathlib.Path('audit_fault_preview.png').read_bytes()
           assert b[:8]==b'\x89PNG\r\n\x1a\n' and struct.unpack('>II',b[16:24])==(1440,1000)
-          print("MCPHUB_G1_BROWSER=PASS")
+          print("MCPHUB_G2_AUDIT_BROWSER=PASS")
           PY
           else
-            echo MCPHUB_G1_BROWSER=UNAVAILABLE
+            echo MCPHUB_G2_AUDIT_BROWSER=UNAVAILABLE
           fi
           sha256sum ./*.json ./*.csv ./*.svg ./index.html ./audit_fault.html > SHA256SUMS
-          if test -f preview.png; then sha256sum preview.png >> SHA256SUMS; fi
+          if test -f audit_fault_preview.png; then sha256sum audit_fault_preview.png >> SHA256SUMS; fi
           sha256sum -c SHA256SUMS
-      - name: Retire only this G1 native fixture
+      - name: Retire only this G2 native SQL-preflight fixture
         if: always()
         run: |
           set -euo pipefail
