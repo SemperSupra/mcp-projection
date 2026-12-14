@@ -191,6 +191,9 @@ def main():
                 elif method=="list":
                     code,payload,_=gateway.client.call("tools/list",2000+len(denials),
                                                         token,session)
+                elif method=="call_wrong_nonce":
+                    code,payload=execute(gateway,token,session,tool,
+                                         3000+len(denials),args={"nonce":"invalid:nonce"})
                 else:
                     code,payload=execute(gateway,token,session,tool,3000+len(denials))
                 after=g1.receipt_counts(logs)
