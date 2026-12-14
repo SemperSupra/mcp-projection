@@ -23,10 +23,10 @@ import (
 )
 
 type CaseReceipt struct {
- Name string __BT__json:"name"__BT__
- HTTP int __BT__json:"http"__BT__
- Outcome string __BT__json:"outcome"__BT__
- ZeroUnauthorizedEffects bool __BT__json:"zero_unauthorized_effects"__BT__
+ Name string `json:"name"`
+ HTTP int `json:"http"`
+ Outcome string `json:"outcome"`
+ ZeroUnauthorizedEffects bool `json:"zero_unauthorized_effects"`
 }
 func syntheticSeed() map[string]interface{} {
  return map[string]interface{}{
@@ -101,10 +101,10 @@ func stateGeneration(t *testing.T,binary,state string) (uint64,map[string]string
  out,err:=exec.Command(binary,"read","-state",state).CombinedOutput()
  if err!=nil{t.Fatalf("real beltctl read error: %v / %s",err,string(out))}
  var data struct{
-  Generation uint64 __BT__json:"generation"__BT__
+  Generation uint64 `json:"generation"`
   State struct {
-   Principals map[string]struct{Selected string __BT__json:"selected"__BT__} __BT__json:"principals"__BT__
-  } __BT__json:"state"__BT__
+   Principals map[string]struct{Selected string `json:"selected"`} `json:"principals"`
+  } `json:"state"`
  }
  if err:=json.Unmarshal(out,&data);err!=nil{t.Fatal(err)}
  selected:=map[string]string{}
