@@ -1,0 +1,185 @@
+name: Public OCI consumer qualification
+on:
+  pull_request:
+    types: [opened, synchronize]
+    paths:
+      - .github/workflows/public-oci-consumer.yml
+permissions:
+  actions: read
+  contents: read
+jobs:
+  consumer:
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/public-oci-consumer-20261214'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+            machine: x86_64
+            artifact: '16724208493'
+            sha: '73a8bf097506675793f20b3285e7c6354ff8a9e833d1c1d7a74ee5b28a07c225'
+            image: '68d809c6aa7a7979aa2e3bad04e736841164150c3f2213fc29af4e3e94e75ae3'
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            machine: aarch64
+            artifact: '16723754920'
+            sha: '16cdad9bb2489ba53e7cb81187f5319ffa448d734d001f352f537460cecddcaf'
+            image: '9025036e743509ce2e0e2434133de584f157896fdb6dd26f2e56be1212bd9343'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - name: Fetch and verify exact public producer package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ matrix.artifact }}
+          EXPECTED_SHA: ${{ matrix.sha }}
+          EXPECTED_MACHINE: ${{ matrix.machine }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/oci-consumer" "$RUNNER_TEMP/oci-evidence"
+          cd "$RUNNER_TEMP/oci-consumer"
+          api="https://api.github.com/repos/SemperSupra/mcp-projection/actions/artifacts/$ARTIFACT_ID"
+          curl -fsS --max-time 30 -H "Authorization: Bearer $GH_TOKEN" "$api" -o meta.json
+          curl -fsSL --max-time 90 -H "Authorization: Bearer $GH_TOKEN" "$api/zip" -o producer.zip
+          unset GH_TOKEN
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,re,stat,zipfile
+          root=pathlib.Path('.')
+          meta=json.loads((root/'meta.json').read_text())
+          sha=os.environ['EXPECTED_SHA']
+          assert str(meta['id'])==os.environ['ARTIFACT_ID'] and not meta['expired']
+          assert meta['workflow_run']['id']==49230467493
+          assert meta['workflow_run']['head_sha']=='b056f937d044a0dc836747a3f78a84e522dfe5aa'
+          assert meta['digest']=='sha256:'+sha
+          assert hashlib.sha256((root/'producer.zip').read_bytes()).hexdigest()==sha
+          allowed=set('BUILD_SHA256SUMS SHA256SUMS container.log dependencies.txt index.html image-metadata.txt observations.json provenance.txt repo-observer repo-observer.oci.tar.gz report.svg repositories.csv unit-tests.txt'.split())
+          if os.environ['EXPECTED_MACHINE']=='x86_64': allowed.add('preview.png')
+          with zipfile.ZipFile(root/'producer.zip') as z:
+              entries=z.infolist()
+              assert len(entries)==len(allowed) and {i.filename for i in entries}==allowed
+              assert sum(i.file_size for i in entries)<100*1024*1024
+              for i in entries:
+                  assert not i.is_dir() and not stat.S_ISLNK(i.external_attr>>16)
+                  (root/i.filename).write_bytes(z.read(i))
+          for manifest,expected in [('SHA256SUMS',allowed-{'SHA256SUMS'}),('BUILD_SHA256SUMS',{'repo-observer','repo-observer.oci.tar.gz'})]:
+              seen=set()
+              for line in (root/manifest).read_text().splitlines():
+                  m=re.fullmatch(r'([a-f0-9]{64})  ([a-zA-Z0-9_.-]+)',line)
+                  assert m and m[2] in expected and m[2] not in seen
+                  seen.add(m[2])
+                  assert hashlib.sha256((root/m[2]).read_bytes()).hexdigest()==m[1]
+              assert seen==expected
+          provenance=(root/'provenance.txt').read_text().splitlines()
+          assert 'source=b056f937d044a0dc836747a3f78a84e522dfe5aa' in provenance
+          assert 'architecture='+os.environ['EXPECTED_MACHINE'] in provenance
+          print('PRODUCER_ARCHIVE_AND_FILES=PASS')
+          PY
+      - name: Import delivered OCI image and execute live public observations
+        env:
+          PUBLIC_JOB_TOKEN: ${{ github.token }}
+          EXPECTED_ARCH: ${{ matrix.arch }}
+          EXPECTED_MACHINE: ${{ matrix.machine }}
+          EXPECTED_IMAGE: ${{ matrix.image }}
+          EXPECTED_SHA: ${{ matrix.sha }}
+          ARTIFACT_ID: ${{ matrix.artifact }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+          cd "$RUNNER_TEMP/oci-consumer"
+          out="$RUNNER_TEMP/oci-evidence"
+          name=oci-consumer-observer
+          denied=oci-consumer-missing-credential
+          tag=localhost/public-repository-observer:0.1
+          secret=public_observer_api
+          token_file="$RUNNER_TEMP/oci-consumer-token"
+          cleanup(){
+            rc=$?
+            trap - EXIT
+            set +e
+            podman rm -f "$name" "$denied" >/dev/null 2>&1 || true
+            podman secret rm "$secret" >/dev/null 2>&1 || true
+            podman image rm "$tag" >/dev/null 2>&1 || true
+            rm -f -- "$token_file"
+            if podman container exists "$name" || podman container exists "$denied" || podman image exists "$tag" || podman secret inspect "$secret" >/dev/null 2>&1 || test -e "$token_file"; then
+              echo 'CONSUMER_RETIREMENT=FAIL'; rc=1
+            else
+              echo 'CONSUMER_RETIREMENT=PASS'
+            fi
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          test "$(uname -m)" = "$EXPECTED_MACHINE"
+          test ! -e "$token_file"
+          podman load -i repo-observer.oci.tar.gz
+          test "$(podman image inspect --format '{{.Id}}' "$tag")" = "$EXPECTED_IMAGE"
+          test "$(podman image inspect --format '{{.Architecture}}' "$tag")" = "$EXPECTED_ARCH"
+          test "$(podman image inspect --format '{{.Config.User}}' "$tag")" = '10001:10001'
+          echo 'DELIVERED_OCI_ID_ARCH_USER=PASS'
+          set +e
+          timeout 20s podman run --rm --name "$denied" --network none -e PUBLIC_OBSERVER_JOB_AUTH=1 --read-only --cap-drop=ALL --security-opt=no-new-privileges "$tag" > "$RUNNER_TEMP/oci-denied.log" 2>&1
+          denied_rc=$?
+          set -e
+          test "$denied_rc" -eq 1
+          grep -q 'job credential mount missing or invalid' "$RUNNER_TEMP/oci-denied.log"
+          echo 'MISSING_CREDENTIAL_FAIL_CLOSED=PASS'
+          umask 077
+          test -n "${PUBLIC_JOB_TOKEN:-}"
+          printf '%s' "$PUBLIC_JOB_TOKEN" > "$token_file"
+          unset PUBLIC_JOB_TOKEN
+          chmod 0400 "$token_file"
+          podman secret create "$secret" "$token_file" >/dev/null
+          podman run -d --name "$name" --secret "$secret,type=mount,uid=10001,gid=10001,mode=0400" -e PUBLIC_OBSERVER_JOB_AUTH=1 --http-proxy=false --read-only --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=64 --memory=256m -p 127.0.0.1:18080:8080 "$tag"
+          test "$(podman inspect --format '{{.Image}}' "$name")" = "$EXPECTED_IMAGE"
+          for n in $(seq 1 30); do
+            if curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:18080/healthz >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          curl --noproxy '*' -fsS --max-time 3 http://127.0.0.1:18080/healthz | grep -qx alive
+          chmod 0700 repo-observer
+          env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" timeout 85s ./repo-observer collect > "$out/observations.json"
+          podman logs "$name" > "$RUNNER_TEMP/oci-consumer.log" 2>&1
+          test "$(grep -c 'PUBLIC_GET_OK ' "$RUNNER_TEMP/oci-consumer.log")" = 3
+          grep -q 'NATIVE_JOB_CREDENTIAL_MOUNT=PASS' "$RUNNER_TEMP/oci-consumer.log"
+          python3 - <<'PY'
+          import csv,html,json,os,pathlib
+          out=pathlib.Path(os.environ['RUNNER_TEMP'],'oci-evidence')
+          report=json.loads((out/'observations.json').read_text())
+          expected={'golang/go':23096959,'podman-container-tools/podman':109145553,'modelcontextprotocol/go-sdk':971300888}
+          rows=report['repositories']
+          assert report['schema']=='public-repository-observation/v1' and report['transport']=='mcp-streamable-http' and report['nonallowlisted_denied'] is True
+          assert len(rows)==3 and {r['full_name']:r['id'] for r in rows}==expected
+          assert all(r['private'] is False and r['visibility']=='public' and r['stargazers_count']>=0 and r['forks_count']>=0 for r in rows)
+          receipt={'source_run':49230467493,'source_head':'b056f937d044a0dc836747a3f78a84e522dfe5aa','artifact_id':int(os.environ['ARTIFACT_ID']),'archive_sha256':os.environ['EXPECTED_SHA'],'image_id':os.environ['EXPECTED_IMAGE'],'architecture':os.environ['EXPECTED_ARCH'],'authentication_mode':'temporary job-scoped read-only token','no_personal_credentials':True,'missing_credential_denied':True,'outside_allowlist_denied':True,'native_image_import':True,'rebuild':False,'public_observations':3}
+          (out/'consumer-receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
+          with (out/'repositories.csv').open('w',newline='') as f:
+              w=csv.writer(f);w.writerow(['repository','stars','forks','observed_utc'])
+              w.writerows([[r[k] for k in ('full_name','stargazers_count','forks_count','observed_utc')] for r in rows])
+          table=''.join('<tr><td>'+html.escape(r['full_name'])+'</td><td>'+str(r['stargazers_count'])+'</td><td>'+str(r['forks_count'])+'</td></tr>' for r in rows)
+          (out/'index.html').write_text('<!doctype html><meta charset="utf-8"><title>OCI consumer evidence</title><style>body{font:18px system-ui;background:#f3f5f8;color:#182b3c;margin:48px}main{max-width:1000px;background:white;padding:36px;border-radius:12px}table{width:100%;border-collapse:collapse}td,th{padding:18px;text-align:left;border-bottom:1px solid #dce3e9}small{color:#496174}</style><main><small>PUBLIC WORK SAMPLE / NATIVE CONSUMER</small><h1>Imported OCI image — live observations</h1><p>Architecture: '+html.escape(receipt['architecture'])+' · No rebuild · 3 verified public repositories</p><table><thead><tr><th>Repository</th><th>Stars</th><th>Forks</th></tr></thead><tbody>'+table+'</tbody></table><h2>Qualification</h2><p>Exact delivered image verified. Missing credential and outside-allowlist requests denied.</p><p>Authentication: temporary job-scoped read-only token. No personal credentials or repository writes.</p></main>')
+          print('LIVE_IMPORTED_IMAGE_WORKLOAD=PASS')
+          PY
+          if command -v google-chrome >/dev/null; then
+            timeout 30s google-chrome --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --no-first-run --window-size=1280,900 --screenshot="$out/preview.png" "file://$out/index.html" >/dev/null 2>&1
+            test -s "$out/preview.png"
+            echo 'CONSUMER_SCREENSHOT=PASS'
+          else
+            echo 'CONSUMER_SCREENSHOT=UNAVAILABLE'
+          fi
+          python3 - <<'PY'
+          import pathlib,os
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          token=(root/'oci-consumer-token').read_bytes()
+          assert token and all(token not in p.read_bytes() for p in (root/'oci-evidence').iterdir() if p.is_file())
+          print('EVIDENCE_CREDENTIAL_SCAN=PASS')
+          PY
+          (cd "$out"; find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | LC_ALL=C sort | xargs -r sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: oci-consumer-evidence-${{ matrix.runner }}
+          path: ${{ runner.temp }}/oci-evidence/
+          if-no-files-found: error
+          retention-days: 7
