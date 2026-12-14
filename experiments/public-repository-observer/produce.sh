@@ -13,7 +13,22 @@ cleanup(){
   if podman image exists "$tag"; then echo "RETIREMENT=FAIL" >&2; return 1; fi
   echo "OWNED_FIXTURE_RETIREMENT=PASS"
 }
-trap cleanup EXIT
+finalize(){
+  rc=$?
+  trap - EXIT
+  set +e
+  cleanup || rc=1
+  if test "$rc" -ne 0 && test -f "$out/container.log"; then
+    cat "$out/container.log"
+  fi
+  (
+    cd "$out" || exit 1
+    find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | LC_ALL=C sort | xargs -r sha256sum > SHA256SUMS
+    sha256sum -c SHA256SUMS
+  ) || rc=1
+  exit "$rc"
+}
+trap finalize EXIT
 test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
 printf 'source=%s\narchitecture=%s\nrunner=%s\n' "$EXPECTED_HEAD" "$(uname -m)" "$RUNNER_CLASS" > "$out/provenance.txt"
 go version | tee -a "$out/provenance.txt"
@@ -70,12 +85,5 @@ if command -v google-chrome >/dev/null; then
 else
   echo "BROWSER_SCREENSHOT=UNAVAILABLE"
 fi
-cleanup
-trap - EXIT
-(
-  cd "$out"
-  find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS
-  sha256sum -c SHA256SUMS
-  du -h repo-observer repo-observer.oci.tar.gz
-)
+du -h "$out/repo-observer" "$out/repo-observer.oci.tar.gz"
 echo "NATIVE_PUBLIC_PRODUCT=PASS"

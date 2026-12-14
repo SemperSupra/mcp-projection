@@ -4,10 +4,11 @@ out = pathlib.Path(sys.argv[1])
 r = json.loads((out / "observations.json").read_text())
 assert r["schema"] == "public-repository-observation/v1"
 assert r["transport"] == "mcp-streamable-http" and r["nonallowlisted_denied"] is True
-expected = ["golang/go", "containers/podman", "modelcontextprotocol/go-sdk"]
+expected = ["golang/go", "podman-container-tools/podman", "modelcontextprotocol/go-sdk"]
+expected_ids = {"golang/go":23096959,"podman-container-tools/podman":109145553,"modelcontextprotocol/go-sdk":971300888}
 rows = r["repositories"]
 assert [x["full_name"] for x in rows] == expected
-assert len({x["id"] for x in rows}) == 3
+assert {x["full_name"]:x["id"] for x in rows} == expected_ids
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None

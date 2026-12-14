@@ -7,17 +7,18 @@ func TestFixedPublicRead(t *testing.T){
  c:=&http.Client{Transport:transport(func(r *http.Request)(*http.Response,error){
   calls++
   if r.Method!="GET"||r.URL.String()!="https://api.github.com/repos/golang/go"||r.Header.Get("Authorization")!=""{t.Fatal("unexpected provider request")}
-  return &http.Response{StatusCode:200,Body:io.NopCloser(strings.NewReader(`{"id":123,"full_name":"golang/go","private":false,"visibility":"public","default_branch":"master","archived":false,"stargazers_count":10,"forks_count":2}`))},nil
+  return &http.Response{StatusCode:200,Body:io.NopCloser(strings.NewReader(`{"id":23096959,"full_name":"golang/go","private":false,"visibility":"public","default_branch":"master","archived":false,"stargazers_count":10,"forks_count":2}`))},nil
  })}
  if _,e:=observe(context.Background(),c,"other/repo");e==nil||calls!=0{t.Fatal("outside scope")}
- o,e:=observe(context.Background(),c,"golang/go");if e!=nil||o.ID!=123||calls!=1{t.Fatalf("positive read failed: %v",e)}
+ o,e:=observe(context.Background(),c,"golang/go");if e!=nil||o.ID!=23096959||calls!=1{t.Fatalf("positive read failed: %v",e)}
 }
 func TestIdentityAndVisibilityDenial(t *testing.T){
  for _,body:=range []string{
- `{"id":1,"full_name":"wrong/name","private":false,"visibility":"public","default_branch":"main","archived":false}`,
- `{"id":1,"full_name":"golang/go","private":true,"visibility":"private","default_branch":"main","archived":false}`,
- `{"id":1,"full_name":"golang/go","visibility":"public","default_branch":"main","archived":false}`,
- `{"id":1,"full_name":"golang/go","private":false,"default_branch":"main","archived":false}`,
+ `{"id":123,"full_name":"golang/go","private":false,"visibility":"public","default_branch":"main","archived":false}`,
+ `{"id":23096959,"full_name":"wrong/name","private":false,"visibility":"public","default_branch":"main","archived":false}`,
+ `{"id":23096959,"full_name":"golang/go","private":true,"visibility":"private","default_branch":"main","archived":false}`,
+ `{"id":23096959,"full_name":"golang/go","visibility":"public","default_branch":"main","archived":false}`,
+ `{"id":23096959,"full_name":"golang/go","private":false,"default_branch":"main","archived":false}`,
  }{
   c:=&http.Client{Transport:transport(func(*http.Request)(*http.Response,error){return &http.Response{StatusCode:200,Body:io.NopCloser(strings.NewReader(body))},nil})}
   if _,e:=observe(context.Background(),c,"golang/go");e==nil{t.Fatal("bad identity accepted")}

@@ -15,7 +15,9 @@ import (
  "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-var targets = []string{"golang/go", "containers/podman", "modelcontextprotocol/go-sdk"}
+var targets = []string{"golang/go", "podman-container-tools/podman", "modelcontextprotocol/go-sdk"}
+// Stable public numeric identities, independently observed before admission.
+var expectedIDs = map[string]int64{"golang/go":23096959, "podman-container-tools/podman":109145553, "modelcontextprotocol/go-sdk":971300888}
 
 type Args struct {
  Repository string `json:"repository"`
@@ -51,7 +53,7 @@ func observe(ctx context.Context, client *http.Client, name string) (Observation
  if resp.StatusCode!=200{return out,fmt.Errorf("public provider status %d",resp.StatusCode)}
  raw,err:=io.ReadAll(io.LimitReader(resp.Body,262145))
  if err!=nil||len(raw)>262144{return out,errors.New("invalid provider response size")}
- if json.Unmarshal(raw,&out)!=nil||out.ID<=0||out.FullName!=name||out.Private==nil||*out.Private||out.Visibility!="public"||out.DefaultBranch==""||out.Archived==nil||out.Stars<0||out.Forks<0 {
+ if json.Unmarshal(raw,&out)!=nil||out.ID!=expectedIDs[name]||out.FullName!=name||out.Private==nil||*out.Private||out.Visibility!="public"||out.DefaultBranch==""||out.Archived==nil||out.Stars<0||out.Forks<0 {
   return Observation{},errors.New("invalid public repository identity")
  }
  out.ObservedUTC=time.Now().UTC().Format(time.RFC3339)
@@ -70,7 +72,9 @@ func serve() error {
  c:=publicClient()
  mcp.AddTool(s,&mcp.Tool{Name:"observe_public_repository",Description:"Observe one allowlisted public upstream repository. Read only; no credentials or arbitrary URLs."},
   func(ctx context.Context,_ *mcp.CallToolRequest,a Args)(*mcp.CallToolResult,Observation,error){
-   o,e:=observe(ctx,c,a.Repository);return nil,o,e
+   o,e:=observe(ctx,c,a.Repository)
+   if e!=nil && allowed(a.Repository) {log.Printf("PUBLIC_GET_FAILED %s: %v",a.Repository,e)}
+   return nil,o,e
   })
  h:=mcp.NewStreamableHTTPHandler(func(*http.Request)*mcp.Server{return s},&mcp.StreamableHTTPOptions{Stateless:true,JSONResponse:true})
  mux:=http.NewServeMux()
@@ -98,7 +102,7 @@ func collect() error {
   if r==nil||r.IsError{return fmt.Errorf("public observation failed for %s",name)}
   raw,e:=json.Marshal(r.StructuredContent)
   var o Observation
-  if e!=nil||json.Unmarshal(raw,&o)!=nil||o.ID<=0||o.FullName!=name||o.Visibility!="public"||o.Private==nil||*o.Private{return errors.New("invalid typed MCP observation")}
+  if e!=nil||json.Unmarshal(raw,&o)!=nil||o.ID!=expectedIDs[name]||o.FullName!=name||o.Visibility!="public"||o.Private==nil||*o.Private{return errors.New("invalid typed MCP observation")}
   rows=append(rows,o)
  }
  report:=struct{
