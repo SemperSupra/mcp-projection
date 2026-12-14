@@ -9,7 +9,7 @@ test "$(ps -p 1 -o comm=)" = systemd
 sudo -n true
 go version
 systemctl --version | head -n 1
-export GOTOOLCHAIN=local GO111MODULE=off GOPROXY=off GOSUMDB=off CGO_ENABLED=0 GOOS=linux GOFLAGS="" GOWORK=off
+export GOTOOLCHAIN=local GO111MODULE=on GOPROXY=off GOSUMDB=off CGO_ENABLED=0 GOOS=linux GOFLAGS="" GOWORK=off
 go env GOARCH
 name="public-native-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 account="syn$(printf '%s' "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" | sha256sum | cut -c1-16)"
@@ -57,7 +57,7 @@ PY
     sudo userdel "$account" || ok=1
     if getent group "$account" >/dev/null; then sudo groupdel "$account" || ok=1; fi
   fi
-  rm -f -- "$tmp/a/main.go" "$tmp/b/main.go" "$tmp/a/fixture" "$tmp/b/fixture" || ok=1
+  rm -f -- "$tmp/a/main.go" "$tmp/b/main.go" "$tmp/a/go.mod" "$tmp/b/go.mod" "$tmp/a/fixture" "$tmp/b/fixture" || ok=1
   for d in "$tmp/a" "$tmp/b"; do if test -d "$d"; then rmdir "$d" || ok=1; fi; done
   rmdir "$tmp" || ok=1
   test ! -e "$root" && test ! -e "$runtime" && test ! -e "$unitfile" && test ! -e "$tmp" || ok=1
@@ -69,10 +69,15 @@ trap cleanup EXIT
 mkdir "$tmp/a" "$tmp/b"
 for d in a b; do
   cp experiments/native-service-lifecycle/main.go "$tmp/$d/main.go"
-  (cd "$tmp/$d" && go build -trimpath -buildvcs=false -o fixture main.go)
+  cp experiments/native-service-lifecycle/go.mod "$tmp/$d/go.mod"
+  (cd "$tmp/$d" && go build -trimpath -buildvcs=false -o fixture .)
 done
-cmp "$tmp/a/fixture" "$tmp/b/fixture"
 sha256sum "$tmp/a/fixture" "$tmp/b/fixture"
+go tool buildid "$tmp/a/fixture"
+go tool buildid "$tmp/b/fixture"
+go version -m "$tmp/a/fixture"
+go version -m "$tmp/b/fixture"
+cmp "$tmp/a/fixture" "$tmp/b/fixture"
 file "$tmp/a/fixture"
 readelf -h "$tmp/a/fixture"
 if readelf -l "$tmp/a/fixture" | grep -q INTERP; then exit 1; fi
