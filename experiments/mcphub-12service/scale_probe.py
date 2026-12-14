@@ -94,8 +94,8 @@ def main():
         status,headers,raw=m.mcp("tools/call","/mcp",name,token,sid,
                  {"nonce":service+":read"},number=number)
         reply=m.parsed_json(raw)
-        allowed=status==200 and not reply.get("error") and
-                 reply.get("result",{}).get("isError") is not True
+        allowed=(status==200 and not reply.get("error") and
+                 reply.get("result",{}).get("isError") is not True)
         after=count_logs(data)
         return {"label":label,"http":status,"allowed":allowed,
                 "service":service,"tool":name,
