@@ -16,6 +16,7 @@ assert r["stored_tool_sha256"] == r["expected_tool_sha256"]
 assert r["schema_columns"] == ["request_sha256", "tool_sha256", "admitted_at"]
 assert r["stored_timestamp_present"] is True and r["identity_fields_present"] is False
 assert r["request_has_authorization_header"] is False
+assert r["authorization_header_received"] is False
 assert r["upstream_effect_exercised"] is False
 assert r["production_network_exposure_proven"] is False
 assert r["g2_full_acceptance"] is False
