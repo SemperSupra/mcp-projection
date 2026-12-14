@@ -100,11 +100,28 @@ jobs:
             rc=$?
             trap - EXIT
             set +e
-            podman rm -f "$name" "$denied" >/dev/null 2>&1 || true
-            podman secret rm "$secret" >/dev/null 2>&1 || true
-            podman image rm "$tag" >/dev/null 2>&1 || true
-            rm -f -- "$token_file"
-            if podman container exists "$name" || podman container exists "$denied" || podman image exists "$tag" || podman secret inspect "$secret" >/dev/null 2>&1 || test -e "$token_file"; then
+            # The negative fixture used --rm; never batch its potentially absent
+            # name with the running positive fixture. Retire each independently.
+            podman rm --force --ignore "$name" >/dev/null || { echo 'REMOVE_LIVE_CONTAINER=FAIL'; rc=1; }
+            podman rm --force --ignore "$denied" >/dev/null || { echo 'REMOVE_NEGATIVE_CONTAINER=FAIL'; rc=1; }
+            if podman secret inspect "$secret" >/dev/null 2>&1; then
+              podman secret rm "$secret" >/dev/null || { echo 'REMOVE_SECRET=FAIL'; rc=1; }
+            fi
+            if podman image exists "$tag"; then
+              podman image rm "$tag" >/dev/null || { echo 'REMOVE_IMAGE=FAIL'; rc=1; }
+            fi
+            rm -f -- "$token_file" || { echo 'REMOVE_TOKEN_FILE=FAIL'; rc=1; }
+            retirement=0
+            containers="$(podman ps -a --format '{{.Names}}')" || retirement=1
+            images="$(podman images --format '{{.Repository}}:{{.Tag}}')" || retirement=1
+            secrets="$(podman secret ls --format '{{.Name}}')" || retirement=1
+            if grep -Fxq "$name" <<< "$containers" || grep -Fxq "$denied" <<< "$containers"; then echo 'CONTAINER_REMAINS'; retirement=1; fi
+            if grep -Fxq "$tag" <<< "$images"; then echo 'IMAGE_TAG_REMAINS'; retirement=1; fi
+            podman image exists "$EXPECTED_IMAGE"; image_status=$?
+            if test "$image_status" -ne 1; then echo "IMAGE_ABSENCE_UNPROVEN status=$image_status"; retirement=1; fi
+            if grep -Fxq "$secret" <<< "$secrets"; then echo 'SECRET_REMAINS'; retirement=1; fi
+            if test -e "$token_file"; then echo 'TOKEN_FILE_REMAINS'; retirement=1; fi
+            if test "$retirement" -ne 0; then
               echo 'CONSUMER_RETIREMENT=FAIL'; rc=1
             else
               echo 'CONSUMER_RETIREMENT=PASS'
