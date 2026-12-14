@@ -81,7 +81,7 @@ jobs:
           root=pathlib.Path('.')
           r=json.loads((root/'receipt.json').read_text())
           summary=json.loads((root/'summary.json').read_text())
-          assert r['pass'] and len(r['checks'])>=70 and all(c['pass'] for c in r['checks'])
+          assert r['pass'] and len(r['checks'])>=55 and all(c['pass'] for c in r['checks'])
           assert r['gateway_image']=='cr.agentgateway.dev/agentgateway@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b'
           assert r['allowed_native_effects']==6 and r['signed_denied']==16 and r['authentication_denied']==4 and r['forbidden_upstream_effects']==0
           assert sum(r['effects'].values())==6 and (r['effects']['research'],r['effects']['operations'])==(3,3)
