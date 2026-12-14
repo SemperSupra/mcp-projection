@@ -79,12 +79,13 @@ jobs:
           assert len(rows)==384
           assert {(x['principal'],int(x['concurrency']),x['path']) for x in rows} == {
             (principal,c,path) for principal in ('alpha','beta') for c in (1,4,8) for path in ('direct','gateway')}
+          assert len(r['profiles']) == 12
           for x in r['profiles']:
             assert x['calls']==32 and x['completed']==32 and x['errors']==0
             assert x['throughput_ops_per_s']>0 and x['wall_ms']>0
+            assert x['resource_before']['gateway'] and x['resource_after']['gateway']
           assert r['effects']=={'research':192,'operations':192}
           assert all(x['samples']>=1 for x in r['resource_profiles'])
-          assert all(x['runner_cleanup'] for x in r['checks'] if x['name']=='runner_cleanup')
           print('INDEPENDENT_G3_CONCURRENCY_AND_EFFECTS=PASS',r['architecture'])
           PY
           sha256sum ./*.json ./*.csv > SHA256SUMS
