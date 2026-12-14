@@ -18,7 +18,9 @@ func seedFixture() State {
 }
 func setup(t *testing.T) string {
  t.Helper()
- path:=filepath.Join(t.TempDir(),"state.json")
+ dir:=t.TempDir()
+ if err:=os.Chmod(dir,0700);err!=nil {t.Fatal(err)}
+ path:=filepath.Join(dir,"state.json")
  b,_,err:=payload(seedFixture());if err!=nil {t.Fatal(err)}
  if err:=publish(path,b);err!=nil {t.Fatal(err)}
  return path
