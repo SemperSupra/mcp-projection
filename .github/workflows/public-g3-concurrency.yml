@@ -1,0 +1,107 @@
+name: Public G3 bounded native concurrency profile
+on:
+  pull_request:
+    types: [opened, synchronize]
+    paths:
+      - experiments/g3-concurrency/**
+      - .github/workflows/public-g3-concurrency.yml
+permissions:
+  contents: read
+jobs:
+  g3-concurrency:
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/public-g3-concurrency-20261214'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          path: benchmark
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: SemperSupra/agent-dispatch
+          ref: 28e92309c5f41a8a33903ece1a50158e7187994a
+          persist-credentials: false
+          path: donor
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: SemperSupra/agent-dispatch
+          ref: 44906edf33e24a58f8a3487bffa0fb30be0d8604
+          persist-credentials: false
+          path: oracle
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: SemperSupra/mcp-projection
+          ref: 27c878d7e055d241940eca197a8dc28211738b26
+          persist-credentials: false
+          path: g1
+      - name: Pin ancestry, donor, and native image architecture
+        env:
+          EXPECTED_PARENT: e4bf0a75691c47b368ce3d370c776e8c66d45da5
+        run: |
+          set -euo pipefail
+          test "$(git -C benchmark rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          git -C benchmark merge-base --is-ancestor "$EXPECTED_PARENT" HEAD
+          test "$(git -C donor rev-parse HEAD)" = 28e92309c5f41a8a33903ece1a50158e7187994a
+          test "$(git -C oracle rev-parse HEAD)" = 44906edf33e24a58f8a3487bffa0fb30be0d8604
+          test "$(git -C g1 rev-parse HEAD)" = 27c878d7e055d241940eca197a8dc28211738b26
+          python3 -m py_compile benchmark/experiments/g3-concurrency/load_profile.py
+          mkdir -p "$RUNNER_TEMP/toolbelt-g3-concurrency"
+          docker pull cr.agentgateway.dev/agentgateway@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b
+          docker image inspect --format 'NATIVE_GATEWAY_IMAGE={{.Os}}/{{.Architecture}}' cr.agentgateway.dev/agentgateway@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b
+      - name: Execute bounded native concurrency profile
+        run: |
+          set -euo pipefail
+          timeout 470s python3 benchmark/experiments/g3-concurrency/load_profile.py \
+            --donor donor --oracle oracle --g1 g1 --out "$RUNNER_TEMP/toolbelt-g3-concurrency"
+      - name: Independently verify effects, profile cardinality, and cleanup record
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/toolbelt-g3-concurrency"
+          python3 - <<'PY'
+          import csv, json, pathlib
+          p=pathlib.Path('.')
+          r=json.loads((p/'receipt.json').read_text())
+          assert r['pass'] and all(x['pass'] for x in r['checks'])
+          assert r['architecture'] in ('x86_64','aarch64')
+          assert r['gateway_image']=='cr.agentgateway.dev/agentgateway@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b'
+          with (p/'measurements.csv').open() as f: rows=list(csv.DictReader(f))
+          assert len(rows)==384
+          assert {(x['principal'],int(x['concurrency']),x['path']) for x in rows} == {
+            (principal,c,path) for principal in ('alpha','beta') for c in (1,4,8) for path in ('direct','gateway')}
+          assert len(r['profiles']) == 12
+          for x in r['profiles']:
+            assert x['calls']==32 and x['completed']==32 and x['errors']==0
+            assert x['throughput_ops_per_s']>0 and x['wall_ms']>0
+            assert x['resource_before']['gateway'] and x['resource_after']['gateway']
+          assert r['effects']=={'research':192,'operations':192}
+          assert all(x['samples']>=1 for x in r['resource_profiles'])
+          print('INDEPENDENT_G3_CONCURRENCY_AND_EFFECTS=PASS',r['architecture'])
+          PY
+          sha256sum ./*.json ./*.csv > SHA256SUMS
+      - name: Verify job-scoped native runner retirement
+        if: always()
+        run: |
+          set -euo pipefail
+          docker rm -f public-g3-concurrency-native >/dev/null 2>&1 || true
+          docker network rm public-g3-concurrency-net >/dev/null 2>&1 || true
+          test -z "$(docker ps -aq --filter name=^/public-g3-concurrency-native$)"
+          test -z "$(docker network ls -q --filter name=^public-g3-concurrency-net$)"
+          echo G3_CONCURRENCY_SCOPED_RETIREMENT=PASS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: toolbelt-g3-concurrency-${{ matrix.arch }}
+          path: ${{ runner.temp }}/toolbelt-g3-concurrency/
+          if-no-files-found: warn
+          retention-days: 7
