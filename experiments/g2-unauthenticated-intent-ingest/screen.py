@@ -44,6 +44,12 @@ def main():
                     admitted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 )""")
             server = module.authorizer("127.0.0.1", db_path)
+            original_handler = server.RequestHandlerClass
+            class CapturingHandler(original_handler):
+                def do_POST(self):
+                    receipt["authorization_header_received"] = self.headers.get("Authorization") is not None
+                    super().do_POST()
+            server.RequestHandlerClass = CapturingHandler
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
@@ -77,6 +83,7 @@ def main():
                     and rows[0][0] == request_hash and rows[0][1] == tool_hash
                     and columns == ["request_sha256", "tool_sha256", "admitted_at"]
                     and bool(rows[0][2])
+                    and receipt.get("authorization_header_received") is False
                 )
                 receipt["result"] = (
                     "UNAUTHENTICATED_INTENT_INGESTION_REPRODUCED" if passed else "NOT_QUALIFIED"
