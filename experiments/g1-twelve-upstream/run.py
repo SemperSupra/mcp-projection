@@ -162,6 +162,35 @@ def receipt_counts(logs):
     return {service: sum(1 for line in path.read_text().splitlines() if line)
             if path.exists() else 0 for service, path in logs.items()}
 
+def render_svg(summary):
+    """Bounded horizontal SVG chart with readable qualified MCP tool identities."""
+    peak = max(1, max(summary["values"]))
+    bars = []
+    for i, (name, value) in enumerate(zip(summary["periods"], summary["values"])):
+        y = 87 + i * 58
+        width = round(238 * value / peak)
+        bars.append(
+            f'<text x="24" y="{y+17}" fill="#173449" font-family="Arial,sans-serif" '
+            f'font-size="14">{html.escape(name)}</text>'
+            f'<rect x="202" y="{y}" width="238" height="24" rx="6" fill="#dfeaf1"/>'
+            f'<rect x="202" y="{y}" width="{width}" height="24" rx="6" fill="#277f9c"/>'
+            f'<text x="457" y="{y+17}" fill="#173449" font-family="Arial,sans-serif" '
+            f'font-size="14" font-weight="bold">{value}</text>'
+        )
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="520" height="310" '
+        'viewBox="0 0 520 310" role="img" aria-label="'
+        + html.escape(summary["title"]) + '">'
+        '<rect width="520" height="310" rx="14" fill="#f3f7fa"/>'
+        '<text x="24" y="41" fill="#173449" font-family="Arial,sans-serif" '
+        'font-size="21" font-weight="bold">'
+        + html.escape(summary["title"]) + '</text>'
+        + "".join(bars)
+        + f'<text x="24" y="284" fill="#405769" font-family="Arial,sans-serif" '
+          f'font-size="16">Total {summary["total"]} · Peak {summary["peak"]} · '
+          f'Mean {summary["mean"]:.2f}</text></svg>'
+    )
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--donor", type=pathlib.Path, required=True)
@@ -299,7 +328,7 @@ def main():
                            "periods": [name for name, _ in entries], "values": values,
                            "total": sum(values), "peak": max(values),
                            "mean": round(sum(values) / len(values), 2)}
-                raw = c4.svg(summary).encode()
+                raw = render_svg(summary).encode()
                 svg_file = label + ".svg"
                 (out / svg_file).write_bytes(raw)
                 with (out / (label + ".csv")).open("w", newline="") as f:
@@ -368,22 +397,74 @@ def main():
         return 1
     cards = []
     for label, item in products.items():
-        cards.append('<article><h2>' + html.escape(label.title()) +
-                     ' belt</h2><p>Principal ' + html.escape(item["principal"]) +
-                     ' · ' + str(len(item["tools"])) + ' actual native tool calls · total <b>' +
-                     str(item["total"]) + '</b></p><img src="' + item["svg"] +
-                     '" alt="Synthetic results bar chart"><p><a href="' + label +
-                     '.csv">CSV</a> · <a href="' + label + '.json">JSON</a></p></article>')
-    (out / "index.html").write_text('<!doctype html><html lang="en"><meta charset="utf-8">' +
-        '<meta name="viewport" content="width=device-width,initial-scale=1">' +
-        '<title>Tool Belt G1 synthetic workload qualification</title>' +
-        '<style>body{background:#edf3f7;color:#19354b;font:16px Arial;margin:0}main{max-width:1160px;margin:auto;padding:36px}h1{font-size:34px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:18px}article{background:white;border:1px solid #cad9e5;border-radius:12px;padding:24px}img{width:100%}a{color:#0a668b}</style>' +
-        '<main><h1>Tool Belt — G1 12 / 60 / 3</h1><p>12 live synthetic MCP upstream processes · 60 distinct tools · 3 saved fixture belts. ' +
-        '9 real authorized native Agentgateway tool calls, zero forbidden upstream effects in sampled negative probes.</p>' +
-        '<p><b>Boundary:</b> the registry and switch are a synthetic fixture manager, not a production Tool Belt. ' +
-        'Native JWT/CEL enforcement was exercised, with generated public data and identities only.</p>' +
-        '<section class="grid">' + ''.join(cards) + '</section>' +
-        '<p><a href="receipt.json">Machine-readable execution receipt</a></p></main></html>')
+        summary = json.loads((out / (label + ".json")).read_text())
+        rows = []
+        for tool, value in zip(summary["periods"], summary["values"]):
+            width = round(100 * value / max(1, summary["peak"]))
+            rows.append(
+                '<div class="bar-row"><span class="tool">' + html.escape(tool) +
+                '</span><div class="track"><div class="fill" style="width:' + str(width) +
+                '%"></div></div><b>' + str(value) + '</b></div>'
+            )
+        cards.append(
+            '<article><p class="eyebrow">' + html.escape(item["principal"].upper()) +
+            ' · ' + html.escape(label.upper()) + ' BELT</p><h2>' +
+            html.escape(label.title()) + '</h2><p class="description">Three real native MCP tool calls</p>' +
+            '<p class="total">' + str(summary["total"]) +
+            '<span> aggregate synthetic units</span></p><div class="bar-rows">' +
+            "".join(rows) + '</div><div class="card-footer">' +
+            '<a href="' + item["svg"] + '">Open SVG</a><a href="' +
+            label + '.csv">CSV</a><a href="' + label +
+            '.json">JSON</a></div></article>'
+        )
+    style = (
+        '<style>'
+        '*{box-sizing:border-box}body{background:#edf3f7;color:#19354b;font:16px Arial,sans-serif;margin:0}'
+        'main{max-width:1280px;margin:auto;padding:45px 36px}'
+        '.eyebrow{font-size:12px;letter-spacing:1.6px;font-weight:700;color:#24728c;margin:0 0 15px}'
+        'h1{font-size:39px;margin:0 0 15px;letter-spacing:-.8px}h2{font-size:27px;margin:0 0 10px}'
+        '.lead{font-size:17px;color:#425d70;line-height:1.6;max-width:900px}'
+        '.metrics{display:flex;flex-wrap:wrap;gap:14px;margin:28px 0}'
+        '.stat{background:white;border:1px solid #d3e2e8;border-radius:12px;padding:17px 24px;min-width:180px}'
+        '.stat strong{font-size:31px;display:block}.stat span{color:#5d7282;font-size:13px}'
+        '.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(345px,1fr));gap:20px;margin-top:25px}'
+        'article{background:white;border:1px solid #cbdce6;border-radius:14px;padding:27px;box-shadow:0 4px 14px #253c4911}'
+        '.description{color:#647b8a;font-size:14px;margin:0}.total{font-size:34px;font-weight:700;margin:18px 0 25px}'
+        '.total span{font-size:12px;font-weight:400;color:#647b8a}'
+        '.bar-rows{display:grid;gap:19px}.bar-row{display:grid;grid-template-columns:138px 1fr 30px;gap:8px;align-items:center}'
+        '.tool{font-size:12px;font-weight:600;white-space:nowrap;letter-spacing:-.25px}'
+        '.track{height:20px;border-radius:5px;background:#e6eff4;overflow:hidden}'
+        '.fill{height:100%;background:#277f9c;border-radius:5px}'
+        '.bar-row b{font-size:13px;text-align:right}.card-footer{display:flex;gap:24px;margin-top:30px}'
+        '.card-footer a{color:#146a8e;text-decoration:none;font-size:13px;font-weight:700}'
+        '.note{color:#506a79;font-size:14px;line-height:1.6;margin-top:24px;max-width:980px}'
+        'a{color:#146a8e}@media(max-width:600px){main{padding:28px 15px}.grid{grid-template-columns:1fr}'
+        '.bar-row{grid-template-columns:128px 1fr 26px}.stat{min-width:125px}}'
+        '</style>'
+    )
+    document = (
+        '<!doctype html><html lang="en"><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<title>Tool Belt G1 synthetic workload qualification</title>' + style +
+        '<main><p class="eyebrow">PUBLIC SYNTHETIC / NATIVE EXECUTION EVIDENCE</p>'
+        '<h1>Tool Belt · G1 qualification</h1>'
+        '<p class="lead">Three usable synthetic work products produced by real tool calls '
+        'through the pinned native Agentgateway. Each card is backed by an independently '
+        'verified CSV, JSON, and bounded SVG output.</p>'
+        '<div class="metrics"><div class="stat"><strong>12</strong><span>Live MCP upstreams</span></div>'
+        '<div class="stat"><strong>60</strong><span>Distinct MCP tools</span></div>'
+        '<div class="stat"><strong>3</strong><span>Versioned fixture belts</span></div>'
+        '<div class="stat"><strong>9</strong><span>Authorized native effects</span></div></div>'
+        '<section class="grid">' + "".join(cards) + '</section>'
+        '<p class="note"><strong>Qualification boundary:</strong> The saved-belt registry, '
+        'atomic switch, and selection replay are synthetic fixture-manager behavior. '
+        'JWT/CEL enforcement and actual tool calls were exercised in native Agentgateway. '
+        'Generated identities and datasets only; no real user, tenant, protected admission, '
+        'or production endpoint was exercised. Sampled forbidden calls had zero upstream effects.</p>'
+        '<p class="note"><a href="receipt.json">Machine-readable execution receipt</a></p>'
+        '</main></html>'
+    )
+    (out / "index.html").write_text(document)
     return 0
 
 if __name__ == "__main__":
