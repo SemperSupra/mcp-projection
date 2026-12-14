@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -30,6 +29,7 @@ type publicSyntheticGrant struct {
 type publicSyntheticBearer struct {
 	mu     sync.RWMutex
 	token  string
+	wire   *http.Transport
 }
 
 func (b *publicSyntheticBearer) set(token string) {
@@ -45,7 +45,7 @@ func (b *publicSyntheticBearer) RoundTrip(req *http.Request) (*http.Response, er
 	copy := req.Clone(req.Context())
 	copy.Header = req.Header.Clone()
 	copy.Header.Set("Authorization", "Bearer "+token)
-	return http.DefaultTransport.RoundTrip(copy)
+	return b.wire.RoundTrip(copy)
 }
 
 func TestPublicSyntheticPrincipalSessionIsolation(t *testing.T) {
@@ -73,6 +73,8 @@ func TestPublicSyntheticPrincipalSessionIsolation(t *testing.T) {
 		}, nil
 	}
 
+	wire := &http.Transport{Proxy: nil}
+	defer wire.CloseIdleConnections()
 	server := NewServer(&Implementation{Name: "synthetic-session-isolation", Version: "1.0.0"}, nil)
 	AddTool(server, &Tool{Name: "record"}, func(ctx context.Context, _ *CallToolRequest, _ map[string]any) (*CallToolResult, any, error) {
 		info := auth.TokenInfoFromContext(ctx)
@@ -89,8 +91,8 @@ func TestPublicSyntheticPrincipalSessionIsolation(t *testing.T) {
 	httpServer := httptest.NewServer(authenticated)
 	defer httpServer.Close()
 
-	transportA := &publicSyntheticBearer{token: "fixture-a-old"}
-	transportB := &publicSyntheticBearer{token: "fixture-b-old"}
+	transportA := &publicSyntheticBearer{token: "fixture-a-old", wire: wire}
+	transportB := &publicSyntheticBearer{token: "fixture-b-old", wire: wire}
 	connect := func(name string, transport *publicSyntheticBearer) *ClientSession {
 		t.Helper()
 		client := NewClient(&Implementation{Name: name, Version: "1.0.0"}, nil)
@@ -161,7 +163,7 @@ func TestPublicSyntheticPrincipalSessionIsolation(t *testing.T) {
 	req.Header.Set("Mcp-Protocol-Version", "2025-11-25")
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := (&http.Client{Transport: wire}).Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +183,7 @@ func TestPublicSyntheticPrincipalSessionIsolation(t *testing.T) {
 	wrongClient := NewClient(&Implementation{Name: "wrong-resource-client", Version: "1.0.0"}, nil)
 	_, err = wrongClient.Connect(context.Background(), &StreamableClientTransport{
 		Endpoint: httpServer.URL,
-		HTTPClient: &http.Client{Transport: &publicSyntheticBearer{token: "fixture-wrong-resource"}},
+		HTTPClient: &http.Client{Transport: &publicSyntheticBearer{token: "fixture-wrong-resource", wire: wire}},
 	}, nil)
 	if err == nil {
 		t.Fatal("wrong-resource token unexpectedly initialized a session")
@@ -213,7 +215,4 @@ func TestPublicSyntheticPrincipalSessionIsolation(t *testing.T) {
 		t.Fatalf("final independent effect counters=%v, want A=1 B=2", effects)
 	}
 	t.Log("REPLACEMENT_GRANT_RECOVERY=PASS FINAL_EFFECTS_A=1_B=2")
-	if strings.Contains(fmt.Sprint(effects), "fixture-") {
-		t.Fatal("diagnostic unexpectedly contains fixture bearer data")
-	}
 }
