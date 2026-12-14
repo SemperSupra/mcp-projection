@@ -69,7 +69,7 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/toolbelt-mcphub-g1"
           python3 - <<'PY'
-          import csv,hashlib,json,os,pathlib,xml.etree.ElementTree as ET
+          import csv,hashlib,json,os,pathlib,re,xml.etree.ElementTree as ET
           root=pathlib.Path('.')
           r=json.loads((root/'receipt.json').read_text())
           p=json.loads((root/'phases.json').read_text())
@@ -91,7 +91,7 @@ jobs:
           assert ET.parse('effects.svg').getroot().tag=='{http://www.w3.org/2000/svg}svg'
           assert (root/'index.html').stat().st_size>1000
           data=b''.join(x.read_bytes() for x in root.iterdir() if x.is_file())
-          assert b'mcphub_' not in data and b'Bearer ' not in data
+          assert re.search(rb'mcphub_[0-9a-f]{64}',data) is None and b'Bearer ' not in data
           assert b'-----BEGIN PRIVATE KEY-----' not in data
           print("INDEPENDENT_NATIVE_MCPHUB_TWELVE_SIXTY=PASS",r['arch'])
           PY

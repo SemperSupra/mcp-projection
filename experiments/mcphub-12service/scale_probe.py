@@ -99,7 +99,6 @@ def main():
         after=count_logs(data)
         return {"label":label,"http":status,"allowed":allowed,
                 "service":service,"tool":name,
-                "effect_delta":sum(after.values())-sum(before.values()),
                 "target_effect_delta":after[service]-before[service]}
     started=False
     data=None
