@@ -1,0 +1,86 @@
+name: Public G2 direct worker bypass screen
+
+on:
+  push:
+    branches:
+      - test/public-g2-direct-backend-bypass-20261214
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: x64
+            machine: x86_64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+            machine: aarch64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      EXPECTED_MACHINE: ${{ matrix.machine }}
+      ARCH_NAME: ${{ matrix.arch }}
+    steps:
+      - name: Checkout isolated probe branch
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Checkout exact Agentgateway composition candidate
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: SemperSupra/mcp-projection
+          ref: e8d35cd15a60e7e3db2533205160cb2de7fafec3
+          path: candidate
+      - name: Checkout pinned reference oracle
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: SemperSupra/agent-dispatch
+          ref: 44906edf33e24a58f8a3487bffa0fb30be0d8604
+          path: oracle
+      - name: Pin native runner and compile probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "$EXPECTED_MACHINE"
+          python3 --version
+          python3 -m py_compile experiments/g2-direct-worker-bypass/run.py
+          test "$(git -C candidate rev-parse HEAD)" = "e8d35cd15a60e7e3db2533205160cb2de7fafec3"
+          test "$(git -C oracle rev-parse HEAD)" = "44906edf33e24a58f8a3487bffa0fb30be0d8604"
+      - name: Execute direct backend reachability probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 experiments/g2-direct-worker-bypass/run.py --candidate "$GITHUB_WORKSPACE/candidate" --oracle "$GITHUB_WORKSPACE/oracle" --out "$GITHUB_WORKSPACE/g2-direct-bypass-output"
+      - name: Independently verify receipt and cleanup
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib
+          r = json.loads(pathlib.Path('g2-direct-bypass-output/receipt.json').read_text())
+          assert r['schema'] == 'toolbelt-g2-direct-worker-bypass/v1'
+          assert r['experiment_pass'] is True
+          assert r['product_gate'] == 'DIRECT_BACKEND_BYPASS_REPRODUCED'
+          assert r['g2_full_acceptance'] is False
+          assert r['direct_call']['http_status'] == 200
+          assert r['direct_call']['authorization_header_sent'] is False
+          assert r['direct_call']['would_be_allowed_by_pinned_alpha_policy'] is False
+          assert r['direct_call']['effect_delta'] == 1
+          assert r['direct_call']['intent_authorizer_requests'] == 0
+          assert r['direct_call']['intent_delta'] == 0
+          assert r['checks_total'] == len(r['checks']) and all(c['pass'] for c in r['checks'])
+          assert r['cleanup_pass'] is True and all(r['cleanup'].values())
+          print('INDEPENDENT_DIRECT_BACKEND_BYPASS_AND_CLEANUP=PASS', r['arch'])
+          PY
+          sha256sum --check g2-direct-bypass-output/SHA256SUMS
+      - name: Upload original synthetic receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: g2-direct-backend-bypass-${{ matrix.arch }}
+          path: g2-direct-bypass-output/
+          if-no-files-found: warn
+          retention-days: 7
