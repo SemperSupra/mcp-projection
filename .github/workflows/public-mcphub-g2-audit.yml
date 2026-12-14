@@ -55,13 +55,13 @@ jobs:
             test "$(uname -m)" = x86_64
             test "$native" = amd64
           fi
-          echo "MCPHUB_G1_NATIVE_IMAGE=PASS platform=$(uname -m) digest=0b9de42462eb"
+          echo "MCPHUB_G2_AUDIT_NATIVE_IMAGE=PASS platform=$(uname -m) digest=0b9de42462eb"
       - name: Produce actual twelve-service three-scope native MCP work products
         env:
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          timeout 470s python3 candidate/experiments/mcphub-12service/scale_probe.py \
+          timeout 470s python3 candidate/experiments/mcphub-g2-audit/audit_probe.py \
             --donor donor \
             --fixture candidate/experiments/mcphub-12service/fixture.mjs \
             --arch "$ARCH" --out "$RUNNER_TEMP/toolbelt-mcphub-g2-audit"
@@ -128,7 +128,7 @@ jobs:
           data=b''.join(x.read_bytes() for x in root.iterdir() if x.is_file())
           assert re.search(rb'mcphub_[0-9a-f]{64}',data) is None and b'Bearer ' not in data
           assert b'-----BEGIN PRIVATE KEY-----' not in data
-          print("INDEPENDENT_NATIVE_MCPHUB_TWELVE_SIXTY=PASS",r['arch'])
+          print("INDEPENDENT_NATIVE_MCPHUB_AUDIT_DB=PASS",r['arch'])
           PY
           if command -v google-chrome >/dev/null; then
             timeout 30s google-chrome --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --no-first-run --window-size=1440,1000 --screenshot="$PWD/audit_fault_preview.png" "file://$PWD/audit_fault.html" >/dev/null 2>&1
@@ -153,7 +153,7 @@ jobs:
           test -z "$(docker ps -aq --filter name=^/toolbelt-public-mcphub-native$)"
           test -z "$(docker ps -aq --filter name=^/toolbelt-public-mcphub-postgres$)"
           ! docker network inspect toolbelt-public-mcphub-audit-net >/dev/null 2>&1
-          echo MCPHUB_G1_SCOPED_RETIREMENT=PASS
+          echo MCPHUB_G2_AUDIT_SCOPED_RETIREMENT=PASS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
