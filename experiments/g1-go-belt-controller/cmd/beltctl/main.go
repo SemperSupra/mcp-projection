@@ -47,8 +47,48 @@ type Outcome struct {
  ErrorCode string `json:"error_code,omitempty"`
 }
 func fail(code string) error {return errors.New(code)}
+// rejectRepeatedKeys prevents two different readers from interpreting
+// the same JSON state object with different authority. json.Decoder alone
+// otherwise silently accepts duplicate map/struct keys.
+func scanUniqueJSON(dec *json.Decoder) error {
+ tok,err:=dec.Token()
+ if err!=nil {return fail("INVALID_STATE_JSON")}
+ delim,ok:=tok.(json.Delim)
+ if !ok {return nil}
+ switch delim {
+ case '{':
+  seen:=map[string]bool{}
+  for dec.More() {
+   token,err:=dec.Token()
+   key,ok:=token.(string)
+   if err!=nil||!ok {return fail("INVALID_STATE_JSON")}
+   if seen[key] {return fail("DUPLICATE_STATE_KEY")}
+   seen[key]=true
+   if err:=scanUniqueJSON(dec);err!=nil {return err}
+  }
+  end,err:=dec.Token()
+  if err!=nil||end!=json.Delim('}') {return fail("INVALID_STATE_JSON")}
+ case '[':
+  for dec.More() {if err:=scanUniqueJSON(dec);err!=nil{return err}}
+  end,err:=dec.Token()
+  if err!=nil||end!=json.Delim(']') {return fail("INVALID_STATE_JSON")}
+ default:
+  return fail("INVALID_STATE_JSON")
+ }
+ return nil
+}
+func rejectRepeatedKeys(data []byte) error {
+ dec:=json.NewDecoder(strings.NewReader(string(data)))
+ if err:=scanUniqueJSON(dec);err!=nil {return err}
+ var trailing interface{}
+ if err:=dec.Decode(&trailing);!errors.Is(err,io.EOF) {
+  return fail("INVALID_STATE_TRAILING_DATA")
+ }
+ return nil
+}
 func decode(data []byte) (State,error) {
  var s State
+ if err:=rejectRepeatedKeys(data);err!=nil {return s,err}
  dec:=json.NewDecoder(strings.NewReader(string(data)))
  dec.DisallowUnknownFields()
  if err:=dec.Decode(&s);err!=nil {return s,fail("INVALID_STATE_JSON")}
@@ -87,13 +127,26 @@ func payload(s State) ([]byte,string,error) {
  sum:=sha256.Sum256(raw)
  return append(raw,'\n'),hex.EncodeToString(sum[:]),nil
 }
+func safeFileStat(info os.FileInfo) bool {
+ if !info.Mode().IsRegular()||info.Mode().Perm()!=0600{return false}
+ stat,ok:=info.Sys().(*syscall.Stat_t)
+ return ok&&int(stat.Uid)==os.Geteuid()
+}
+func safeStatePath(path string) error {
+ info,err:=os.Lstat(path)
+ if os.IsNotExist(err) {return nil}
+ if err!=nil||!safeFileStat(info) {return fail("STATE_PATH_UNTRUSTED")}
+ return nil
+}
 func readState(path string) (State,string,error) {
  var s State
- file,err:=os.Open(path)
- if err!=nil {return s,"",fail("STATE_NOT_FOUND")}
+ fd,err:=syscall.Open(path,syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC,0)
+ if err!=nil {return s,"",fail("STATE_PATH_UNAVAILABLE")}
+ file:=os.NewFile(uintptr(fd),path)
  defer file.Close()
  info,err:=file.Stat()
- if err!=nil||info.Size()>maxStateBytes||info.Size()==0 {return s,"",fail("STATE_SIZE_INVALID")}
+ if err!=nil||!safeFileStat(info) {return s,"",fail("STATE_PATH_UNTRUSTED")}
+ if info.Size()>maxStateBytes||info.Size()==0 {return s,"",fail("STATE_SIZE_INVALID")}
  raw,err:=io.ReadAll(io.LimitReader(file,maxStateBytes+1))
  if err!=nil||len(raw)>maxStateBytes {return s,"",fail("STATE_READ_FAILED")}
  s,err=decode(raw)
@@ -127,11 +180,27 @@ func publish(path string,data []byte) error {
  if err:=os.Rename(tmp,path);err!=nil {return fail("ATOMIC_REPLACE_FAILED")}
  return fsyncDir(path)
 }
+func trustedStateDirectory(path string) error {
+ dir:=filepath.Dir(path)
+ if err:=os.MkdirAll(dir,0700);err!=nil {return fail("STATE_DIRECTORY_UNAVAILABLE")}
+ info,err:=os.Lstat(dir)
+ if err!=nil||!info.IsDir()||info.Mode().Perm()!=0700 {
+  return fail("STATE_DIRECTORY_UNTRUSTED")
+ }
+ stat,ok:=info.Sys().(*syscall.Stat_t)
+ if !ok||int(stat.Uid)!=os.Geteuid() {return fail("STATE_DIRECTORY_UNTRUSTED")}
+ return nil
+}
 func withLock(path string,shared bool,fn func() error) error {
- if err:=os.MkdirAll(filepath.Dir(path),0700);err!=nil {return fail("STATE_DIRECTORY_UNAVAILABLE")}
- lock,err:=os.OpenFile(path+".lock",os.O_CREATE|os.O_RDWR,0600)
- if err!=nil {return fail("LOCK_UNAVAILABLE")}
+ if err:=trustedStateDirectory(path);err!=nil {return err}
+ if err:=safeStatePath(path);err!=nil {return err}
+ fd,err:=syscall.Open(path+".lock",
+  syscall.O_CREAT|syscall.O_RDWR|syscall.O_NOFOLLOW|syscall.O_CLOEXEC,0600)
+ if err!=nil {return fail("LOCK_UNTRUSTED")}
+ lock:=os.NewFile(uintptr(fd),path+".lock")
  defer lock.Close()
+ info,err:=lock.Stat()
+ if err!=nil||!safeFileStat(info) {return fail("LOCK_UNTRUSTED")}
  mode:=syscall.LOCK_EX
  if shared {mode=syscall.LOCK_SH}
  if err:=syscall.Flock(int(lock.Fd()),mode);err!=nil {return fail("LOCK_FAILED")}
@@ -170,7 +239,7 @@ func execute(args []string) int {
  innerErr:=withLock(*path,shared,func() error {
   if cmd=="init" {
    if *seed=="" {return fail("SEED_REQUIRED")}
-   if _,err:=os.Stat(*path);err==nil {return fail("ALREADY_INITIALIZED")} else if !os.IsNotExist(err) {return fail("STATE_STAT_FAILED")}
+   if _,err:=os.Lstat(*path);err==nil {return fail("ALREADY_INITIALIZED")} else if !os.IsNotExist(err) {return fail("STATE_STAT_FAILED")}
    raw,err:=os.ReadFile(*seed)
    if err!=nil||len(raw)==0||len(raw)>maxStateBytes {return fail("SEED_READ_FAILED")}
    s,err:=decode(raw)
