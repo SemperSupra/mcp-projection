@@ -324,7 +324,7 @@ def main():
             check("no_unintended_service_effects",
                   all(count==0 for s,count in totals.items()
                       if s not in ("research","operations","dispatch")))
-            check("nine_explicit_negative_zero_effect_probes",
+            check("seven_explicit_negative_zero_effect_probes",
                   len(negative)==7 and
                   all(x["blocked"] and x["zero_forbidden_effects"] for x in negative))
             check("native_policy_epoch_hashes_distinct",
