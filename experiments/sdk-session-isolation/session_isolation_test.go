@@ -206,13 +206,21 @@ func TestPublicSyntheticPrincipalSessionIsolation(t *testing.T) {
 	t.Log("REVOKED_OLD_GRANT=DENIED EFFECT_DELTA=0")
 
 	transportB.set("fixture-b-new")
-	if err := call(sessionB, "principal-b"); err != nil {
-		t.Fatalf("same-principal replacement did not recover session: %v", err)
+	if err := call(sessionB, "principal-b"); err == nil {
+		t.Fatal("revoked session unexpectedly recovered in place")
+	}
+	sessionBRecovered := connect("principal-b-restarted-client", transportB)
+	defer sessionBRecovered.Close()
+	if sessionBRecovered.ID() == sessionB.ID() {
+		t.Fatal("replacement grant reused the revoked session identity")
+	}
+	if err := call(sessionBRecovered, "principal-b"); err != nil {
+		t.Fatalf("fresh same-principal session did not recover: %v", err)
 	}
 	mu.Lock()
 	defer mu.Unlock()
 	if effects["principal-a"] != 1 || effects["principal-b"] != 2 {
 		t.Fatalf("final independent effect counters=%v, want A=1 B=2", effects)
 	}
-	t.Log("REPLACEMENT_GRANT_RECOVERY=PASS FINAL_EFFECTS_A=1_B=2")
+	t.Log("REPLACEMENT_GRANT_NEW_SESSION_RECOVERY=PASS OLD_SESSION_FAIL_CLOSED=PASS FINAL_EFFECTS_A=1_B=2")
 }
