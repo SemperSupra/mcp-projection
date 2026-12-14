@@ -6,6 +6,7 @@ MCPHub user-owned key scopes, 3 independent saved key configurations and
 request-time editing/revocation. Keys are not native durable Tool Belt objects.
 """
 import argparse
+import base64
 import concurrent.futures
 import csv
 import hashlib
@@ -164,8 +165,10 @@ def main():
             db_url="postgresql://mcphub:"+db_pw+"@pg:5432/mcphub"
             password=secrets.token_urlsafe(27)
             jwt=secrets.token_urlsafe(42)
-            crypt=secrets.token_urlsafe(42)
-            cmd=["docker","run","-d","--rm","--init",
+            # Upstream serverSecretEncryption.ts requires canonical base64 of exactly 32 random bytes.
+            crypt=base64.b64encode(secrets.token_bytes(32)).decode("ascii")
+            # Retain this disposable instance until cleanup to allow sanitized startup classification.
+            cmd=["docker","run","-d","--init",
                  "--name",m.CONTAINER,"--network",PG_NETWORK,
                  "-p","127.0.0.1:38050:3000",
                  "-v",str(data)+":/app/data",
@@ -182,15 +185,37 @@ def main():
             check("native_real_mcphub_container_started",start.returncode==0)
             started=True
             healthy=False
+            last_health=None
             for _ in range(140):
                 try:
                     code,h,b=m.request("GET","/health",timeout=3)
+                    last_health=code
                     if code==200:
                         healthy=True
                         break
                 except (OSError,TimeoutError):
                     pass
                 time.sleep(1)
+            if not healthy:
+                diagnostic=m.check_cli("docker","logs","--tail","200",
+                                       m.CONTAINER,timeout=12)
+                rawlogs=diagnostic.stdout+diagnostic.stderr
+                state["startup_diagnosis"]={
+                    "last_http":last_health,
+                    "startup_container_log_available":diagnostic.returncode==0,
+                    "invalid_credential_key":("Invalid encryption key" in rawlogs or
+                                              "MCPHUB_CREDENTIAL_ENCRYPTION_KEY must" in rawlogs),
+                    "database_init_error":("Failed to initialize database mode" in rawlogs or
+                                           "Database initialization failed" in rawlogs),
+                    "postgres_auth_error":"password authentication failed" in rawlogs,
+                    "postgres_connect_error":("ECONNREFUSED" in rawlogs or
+                                              "ENOTFOUND" in rawlogs),
+                    "migration_error":"Migration failed" in rawlogs,
+                    "app_start_error":"Failed to start application" in rawlogs
+                }
+                # No raw startup log is printed or uploaded (may contain URLs/tokens).
+                print("MCPHUB_SANITIZED_STARTUP",json.dumps(
+                    state["startup_diagnosis"],sort_keys=True),flush=True)
             check("native_provider_health_ready",healthy)
             code,h,b=m.request("POST","/api/auth/login",
                              {"username":"admin","password":password})
@@ -572,7 +597,7 @@ def main():
     for i,svc in enumerate(SERVICES):
         y=103+i*43
         n=counts.get(svc,0)
-        width=round(300*n/max(2,max(counts.values())))
+        width=round(300*n/max(2,max(counts.values(),default=0)))
         bars.append(f'<text x="25" y="{y+17}" fill="#173f58" font-size="15">{svc}</text>'
                     f'<rect x="142" y="{y}" rx="6" width="300" height="23" fill="#dbeaf2"/>'
                     f'<rect x="142" y="{y}" rx="6" width="{width}" height="23" fill="#267f94"/>'
