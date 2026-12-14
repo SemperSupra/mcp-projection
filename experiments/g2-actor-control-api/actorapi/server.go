@@ -234,6 +234,10 @@ func (a *API) Snapshot() (int,[]Audit) {
  return a.effects,c
 }
 func (a *API) ServeHTTP(w http.ResponseWriter,r *http.Request) {
+ if r.TLS==nil {
+  writeJSON(w,http.StatusUpgradeRequired,Response{Status:"DENY",ErrorCode:"TLS_REQUIRED"})
+  return
+ }
  if r.URL.Path!="/v1/belts/selection" || r.URL.RawQuery!="" {
   writeJSON(w,http.StatusNotFound,Response{Status:"DENY",ErrorCode:"UNKNOWN_ROUTE"})
   return
