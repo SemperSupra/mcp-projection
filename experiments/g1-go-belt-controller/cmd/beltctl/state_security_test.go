@@ -29,6 +29,8 @@ func TestRejectSymlinkStateAndLock(t *testing.T) {
  path:=setup(t)
  alias:=filepath.Join(filepath.Dir(path),"alias.json")
  if err:=os.Symlink(path,alias);err!=nil{t.Fatal(err)}
+ if err:=trustedStateDirectory(alias);err!=nil {t.Fatalf("fixture directory must be trusted: %v",err)}
+ if err:=safeStatePath(alias);err==nil||err.Error()!="STATE_PATH_UNTRUSTED" {t.Fatalf("state symlink not precisely refused: %v",err)}
  if c:=execute([]string{"select","-state",alias,"-principal","alpha","-belt",
     "engineering","-expected","1"});c==0{t.Fatal("state symlink admitted")}
  s,_,err:=readState(path)
@@ -39,6 +41,7 @@ func TestRejectSymlinkStateAndLock(t *testing.T) {
  target:=filepath.Join(filepath.Dir(path),"untrusted-lock-target")
  if err:=os.WriteFile(target,[]byte("original"),0600);err!=nil{t.Fatal(err)}
  if err:=os.Symlink(target,path+".lock");err!=nil{t.Fatal(err)}
+ if err:=withLock(path,true,func()error{return nil});err==nil||err.Error()!="LOCK_UNTRUSTED" {t.Fatalf("lock symlink not precisely refused: %v",err)}
  if c:=execute([]string{"read","-state",path});c==0{
   t.Fatal("symlink lock admitted")
  }
@@ -54,6 +57,7 @@ func TestRejectPermissiveOrSymlinkedDirectory(t *testing.T) {
  data,_,err:=payload(seedFixture());if err!=nil{t.Fatal(err)}
  if err:=os.WriteFile(seed,data,0600);err!=nil{t.Fatal(err)}
  path:=filepath.Join(open,"state.json")
+ if err:=trustedStateDirectory(path);err==nil||err.Error()!="STATE_DIRECTORY_UNTRUSTED" {t.Fatalf("unsafe directory not specifically refused: %v",err)}
  if c:=execute([]string{"init","-state",path,"-seed",seed});c==0{
   t.Fatal("world-writable directory admitted")
  }
