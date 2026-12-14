@@ -1,0 +1,125 @@
+name: Public MCPHub native twelve upstream sixty tool belt-scope qualification
+on:
+  pull_request:
+    types: [opened, synchronize]
+    paths:
+      - experiments/mcphub-12service/**
+      - .github/workflows/public-mcphub-12service.yml
+permissions:
+  contents: read
+jobs:
+  mcphub-native-g1:
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/public-mcphub-12service-20261214'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          path: candidate
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: SemperSupra/mcp-projection
+          ref: c418a6a55962708f4a1b82331a073626ccdfa7a0
+          persist-credentials: false
+          path: donor
+      - name: Pin both public sources and exact native MCPHub OCI index
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          test "$(git -C candidate rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git -C donor rev-parse HEAD)" = c418a6a55962708f4a1b82331a073626ccdfa7a0
+          python3 -m py_compile candidate/experiments/mcphub-12service/scale_probe.py donor/experiments/mcphub-native-smoke/probe.py
+          mkdir -p "$RUNNER_TEMP/toolbelt-mcphub-g1"
+          timeout 360s docker pull docker.io/samanhappy/mcphub@sha256:0b9de42462eba08810499f4e3f249c71c61662c161d6bf0d768fa075b5f60c4c
+          native="$(docker image inspect --format '{{.Architecture}}' docker.io/samanhappy/mcphub@sha256:0b9de42462eba08810499f4e3f249c71c61662c161d6bf0d768fa075b5f60c4c)"
+          if test "$ARCH" = arm64; then
+            test "$(uname -m)" = aarch64
+            test "$native" = arm64
+          else
+            test "$(uname -m)" = x86_64
+            test "$native" = amd64
+          fi
+          echo "MCPHUB_G1_NATIVE_IMAGE=PASS platform=$(uname -m) digest=0b9de42462eb"
+      - name: Produce actual twelve-service three-scope native MCP work products
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          timeout 470s python3 candidate/experiments/mcphub-12service/scale_probe.py \
+            --donor donor \
+            --fixture candidate/experiments/mcphub-12service/fixture.mjs \
+            --arch "$ARCH" --out "$RUNNER_TEMP/toolbelt-mcphub-g1"
+      - name: Independent full catalog, scoped effects and key revocation verification
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/toolbelt-mcphub-g1"
+          python3 - <<'PY'
+          import csv,hashlib,json,os,pathlib,xml.etree.ElementTree as ET
+          root=pathlib.Path('.')
+          r=json.loads((root/'receipt.json').read_text())
+          p=json.loads((root/'phases.json').read_text())
+          assert r['pass'] and r['cleanup_pass'] and r['arch']==os.environ['ARCH']
+          assert r['source_commit']=='30e46e4cb723f5fd5ec0724b711cddb50ec733fd'
+          assert r['image']=='docker.io/samanhappy/mcphub@sha256:0b9de42462eba08810499f4e3f249c71c61662c161d6bf0d768fa075b5f60c4c'
+          assert r['catalog_count']==60 and r['schema_count']==60
+          assert r['check_count']>=25 and all(x['pass'] for x in r['checks'])
+          assert len(r['three_scopes'])==3 and all(len(x)==4 for x in r['three_scopes'].values())
+          assert len(p)==2 and len(p[0]['calls'])==3 and len(p[1]['calls'])==2
+          assert len(r['effects'])==12 and sum(r['effects'].values())==5
+          assert (r['effects']['svc01'],r['effects']['svc05'],r['effects']['svc09'])==(1,2,2)
+          assert all(v==0 for k,v in r['effects'].items() if k not in ('svc01','svc05','svc09'))
+          with (root/'catalog.csv').open() as f: tools=list(csv.DictReader(f))
+          assert len(tools)==60 and len({x['name'] for x in tools})==60
+          assert len({x['schema_sha256'] for x in tools})==60
+          with (root/'checks.csv').open() as f: checks=list(csv.DictReader(f))
+          assert len(checks)==r['check_count'] and all(x['pass']=='True' for x in checks)
+          assert ET.parse('effects.svg').getroot().tag=='{http://www.w3.org/2000/svg}svg'
+          assert (root/'index.html').stat().st_size>1000
+          data=b''.join(x.read_bytes() for x in root.iterdir() if x.is_file())
+          assert b'mcphub_' not in data and b'Bearer ' not in data
+          assert b'-----BEGIN PRIVATE KEY-----' not in data
+          print("INDEPENDENT_NATIVE_MCPHUB_TWELVE_SIXTY=PASS",r['arch'])
+          PY
+          if command -v google-chrome >/dev/null; then
+            timeout 30s google-chrome --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --no-first-run --window-size=1440,1000 --screenshot="$PWD/preview.png" "file://$PWD/index.html" >/dev/null 2>&1
+            python3 - <<'PY'
+          import pathlib,struct
+          b=pathlib.Path('preview.png').read_bytes()
+          assert b[:8]==b'\x89PNG\r\n\x1a\n' and struct.unpack('>II',b[16:24])==(1440,1000)
+          print("MCPHUB_G1_BROWSER=PASS")
+          PY
+          else
+            echo MCPHUB_G1_BROWSER=UNAVAILABLE
+          fi
+          sha256sum ./*.json ./*.csv ./*.svg ./index.html > SHA256SUMS
+          if test -f preview.png; then sha256sum preview.png >> SHA256SUMS; fi
+          sha256sum -c SHA256SUMS
+      - name: Retire only this G1 native fixture
+        if: always()
+        run: |
+          set -euo pipefail
+          docker rm -f toolbelt-public-mcphub-native >/dev/null 2>&1 || true
+          test -z "$(docker ps -aq --filter name=^/toolbelt-public-mcphub-native$)"
+          echo MCPHUB_G1_SCOPED_RETIREMENT=PASS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: toolbelt-mcphub-g1-${{ matrix.arch }}
+          path: ${{ runner.temp }}/toolbelt-mcphub-g1/
+          if-no-files-found: warn
+          retention-days: 7
