@@ -6,7 +6,9 @@ import hashlib
 import importlib.util
 import json
 import multiprocessing
+import os
 import pathlib
+import platform
 import subprocess
 import sys
 import tempfile
@@ -24,23 +26,22 @@ def load_module(name, path):
     spec.loader.exec_module(module)
     return module
 
-def docker(*args, capture=False):
+def docker(*args, capture=False, check=True):
     return subprocess.run(
-        ["docker", *args], check=True, capture_output=capture, text=True, timeout=60
+        ["docker", *args], check=check, capture_output=capture, text=True, timeout=60
     )
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--candidate", type=pathlib.Path, required=True)
-    parser.add_argument("--donor", type=pathlib.Path, required=True)
     parser.add_argument("--oracle", type=pathlib.Path, required=True)
     parser.add_argument("--out", type=pathlib.Path, required=True)
     args = parser.parse_args()
     candidate = args.candidate.resolve()
-    donor = args.donor.resolve()
     oracle_root = args.oracle.resolve()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
     receipt = {
         "schema": SCHEMA,
         "experiment_pass": False,
@@ -54,22 +55,20 @@ def main():
             "no real principal, tenant, workset, credential, or protected data"
         ]
     }
+    worker = None
+    authz = None
+    authz_thread = None
+    network = "tb-g2-direct-bypass"
+    network_created = False
     def check(name, ok):
         receipt["checks"].append({"name": name, "pass": bool(ok)})
         if not ok:
             raise AssertionError(name)
-    original_cwd = pathlib.Path.cwd()
-    network = "tb-g2-direct-bypass"
     try:
         g1 = load_module("g1_fixture", candidate / "experiments/g1-twelve-upstream/run.py")
         g2 = load_module("g2_authorizer", candidate / "experiments/g2-extauthz-durable-intent/run.py")
         oracle_path = oracle_root / "experiments/mcp-toolbelt-bakeoff/qualification_oracle.py"
         oracle = load_module("pinned_oracle", oracle_path)
-        donor_timeline = donor / "experiments/mcp-toolbelt-timeline"
-        sys.path.insert(0, str(donor / "experiments/mcp-jwt-authz"))
-        gateway = load_module("pinned_gateway", donor_timeline / "qualify.py")
-        gateway.NETWORK = network
-        gateway.CONTAINER = network + "-gateway"
         with tempfile.TemporaryDirectory(prefix="tb-g2-direct-bypass-") as tmp, contextlib.ExitStack() as stack:
             root = pathlib.Path(tmp)
             db_path = root / "intents.db"
@@ -81,6 +80,7 @@ def main():
                 )""")
             check("empty_intent_sink_created", g2.db_count(db_path) == 0)
             docker("network", "create", network)
+            network_created = True
             stack.callback(docker, "network", "rm", network, capture=True)
             address = docker(
                 "network", "inspect", "-f",
@@ -141,7 +141,16 @@ def main():
             check("effect_log_contains_unlisted_admin_tool",
                   len(effect_rows) == 1 and effect_rows[0].get("tool") == qualified_tool)
             receipt.update({
-                "arch": __import__("platform").machine(),
+                "arch": platform.machine(),
+                "actor": os.environ.get("GITHUB_ACTOR", "UNKNOWN"),
+                "run": {
+                    "sha": os.environ.get("GITHUB_SHA", "UNKNOWN"),
+                    "repository": os.environ.get("GITHUB_REPOSITORY", "UNKNOWN"),
+                    "runner_os": os.environ.get("RUNNER_OS", "UNKNOWN"),
+                    "runner_arch": os.environ.get("RUNNER_ARCH", "UNKNOWN"),
+                    "python": sys.version.split()[0],
+                    "host_platform": platform.platform()
+                },
                 "direct_call": {
                     "http_status": status,
                     "authorization_header_sent": False,
@@ -159,11 +168,25 @@ def main():
         receipt["failure_class"] = type(exc).__name__
         receipt["failed_check"] = str(exc)[:160]
     finally:
-        pathlib.Path.chdir = getattr(pathlib.Path, "chdir", None)
-        import os
-        os.chdir(original_cwd)
+        try:
+            network_check = docker("network", "inspect", network, capture=True, check=False)
+            network_removed = network_check.returncode != 0
+        except Exception:
+            network_removed = None
+        cleanup = {
+            "worker_stopped": None if worker is None else not worker.is_alive(),
+            "intent_authorizer_stopped": None if authz_thread is None else not authz_thread.is_alive(),
+            "network_removed": network_removed,
+            "temporary_directory_removed": True
+        }
+        receipt["cleanup"] = cleanup
+        receipt["cleanup_pass"] = all(value is True for value in cleanup.values())
+        receipt["experiment_pass"] = bool(receipt["experiment_pass"] and receipt["cleanup_pass"])
+        if not receipt["cleanup_pass"] and "failure_class" not in receipt:
+            receipt["failure_class"] = "CleanupNotVerified"
         receipt["checks_passed"] = sum(1 for item in receipt["checks"] if item["pass"])
         receipt["checks_total"] = len(receipt["checks"])
+        receipt["elapsed_seconds"] = round(time.monotonic() - started, 3)
         raw = json.dumps(receipt, sort_keys=True, indent=2).encode() + b"\n"
         (out / "receipt.json").write_bytes(raw)
         digest = hashlib.sha256(raw).hexdigest()
@@ -173,6 +196,7 @@ def main():
             "experiment_pass": receipt["experiment_pass"],
             "product_gate": receipt["product_gate"],
             "checks": receipt["checks_total"],
+            "cleanup_pass": receipt["cleanup_pass"],
             "failed_check": receipt.get("failed_check"),
             "arch": receipt.get("arch")
         }, sort_keys=True), flush=True)
