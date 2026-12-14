@@ -248,7 +248,7 @@ def main():
                                       "runner_rss_kb_samples": [x["runner_rss_kb"] for x in captured],
                                       "upstream_rss_kb_samples": [x["upstream_rss_kb"] for x in captured]})
             effects = g1.receipt_counts(logs)
-            expected_effects = CALLS_PER_PROFILE*len(CONCURRENCIES)
+            expected_effects = CALLS_PER_PROFILE*len(CONCURRENCIES)*2
             check("exact_authorized_service_effects",
                   effects["research"] == expected_effects and
                   effects["operations"] == expected_effects and
