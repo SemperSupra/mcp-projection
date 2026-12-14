@@ -150,7 +150,7 @@ def main():
                 sessions[principal] = session
                 status, tools = gateway.discover(tokens[principal], session)
                 check("native_discover_"+principal,
-                      status == 200 and belt in allowed[principal]
+                      status == 200 and target in allowed[principal]
                       and target.replace(".", "_", 1) in [t["name"] for t in tools])
                 check("oracle_belt_membership_"+principal,
                       oracle.evaluate("agent:"+principal, belt, target, belt))
@@ -202,6 +202,9 @@ def main():
                         latencies = []
                         completed = 0
                         errors = 0
+                        resource_before = {"gateway": docker_sample(gateway.CONTAINER),
+                                           "runner_rss_kb": rss_kb(os.getpid()),
+                                           "upstream_rss_kb": {n: rss_kb(p.pid) for n, (_, _, p) in workers.items()}}
                         started = time.monotonic()
                         batch_count = CALLS_PER_PROFILE // concurrency
                         with ThreadPoolExecutor(max_workers=concurrency) as pool:
