@@ -216,6 +216,11 @@ def main():
             check("native_twenty_alpha_catalog_with_extauthz",
                   status==200 and len(tool_list)==20 and
                   "research_search" in {x["name"] for x in tool_list})
+            beta_code,beta_payload,beta_sid=gateway.initialize(tokens["beta"])
+            check("native_beta_jwt_and_extauthz_initialize",beta_code==200 and bool(beta_sid))
+            beta_code,beta_tools=gateway.discover(tokens["beta"],beta_sid)
+            check("native_beta_operations_catalog_with_extauthz",
+                  beta_code==200 and len(beta_tools)==20)
             def effects():
                 return g1.receipt_counts(logs)
             def call(token,session,ident,name="research_search",svc="research"):
@@ -250,10 +255,10 @@ def main():
             fail=phase("fault",tokens["alpha"],sid,702)
             check("gateway_denied_durable_write_failure_without_effect",
                   fail["denied"] and fail["effect_delta"]==0 and fail["intent_delta"]==0)
-            denied_case=phase("denied",tokens["beta"],sid,703)
-            check("native_cross_belt_denied_zero_effect",
-                  denied_case["denied"] and denied_case["effect_delta"]==0)
             mutate_fault(db_path,False)
+            denied_case=phase("denied",tokens["beta"],beta_sid,703)
+            check("native_cross_belt_denied_zero_effect_after_sink_recovery",
+                  denied_case["denied"] and denied_case["effect_delta"]==0)
             recovered=phase("recovery",tokens["alpha"],sid,704)
             check("gateway_restored_after_durable_write_recovery",
                   recovered["allowed"] and recovered["effect_delta"]==1 and recovered["intent_delta"]==1)
