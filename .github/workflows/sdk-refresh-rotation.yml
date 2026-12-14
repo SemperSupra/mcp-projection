@@ -1,0 +1,52 @@
+name: Public SDK synthetic refresh rotation
+on:
+  pull_request:
+    types: [opened, synchronize]
+    paths:
+      - experiments/sdk-refresh-rotation/**
+      - .github/workflows/sdk-refresh-rotation.yml
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/public-sdk-refresh-rotation-20261214'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          path: fixture
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: modelcontextprotocol/go-sdk
+          ref: 028bb33f610e482a2effb03dc6e7cc5584638fc1
+          persist-credentials: false
+          path: sdk
+      - name: Execute native synthetic refresh rotation controls
+        env:
+          EXPECTED_FIXTURE: ${{ github.event.pull_request.head.sha }}
+          GOTOOLCHAIN: local
+          GOWORK: off
+          GOFLAGS: -mod=readonly
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C fixture rev-parse HEAD)" = "$EXPECTED_FIXTURE"
+          test "$(git -C sdk rev-parse HEAD)" = "028bb33f610e482a2effb03dc6e7cc5584638fc1"
+          go version
+          uname -m
+          cp fixture/experiments/sdk-refresh-rotation/refresh_rotation_test.go sdk/auth/public_synthetic_refresh_rotation_test.go
+          cd sdk
+          go mod download
+          go mod verify
+          go test -race -count=1 -timeout=90s -v -run '^(TestPublicSyntheticRefreshRotation|TestAuthorize_RefreshAfterContextCancel|TestAuthorize_ExpiredTokenWithoutRefreshToken|TestExchangeAuthorizationCode_CrossOriginRedirect)$' ./auth | tee "$RUNNER_TEMP/refresh-rotation.txt"
+          grep -q '^--- PASS: TestPublicSyntheticRefreshRotation ' "$RUNNER_TEMP/refresh-rotation.txt"
+          grep -q 'NATIVE_REFRESH_ROTATION=PASS EXCHANGES=1 REFRESH_ATTEMPTS=4 ROTATIONS=2 DENIALS=2 POST_CANCEL=PASS' "$RUNNER_TEMP/refresh-rotation.txt"
+          git diff --exit-code -- go.mod go.sum
