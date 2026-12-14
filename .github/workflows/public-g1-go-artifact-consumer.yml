@@ -1,0 +1,265 @@
+name: Public G1 native Go Tool Belt artifact cold-start consumer
+on:
+  pull_request:
+    types: [opened, synchronize]
+    paths:
+      - .github/workflows/public-g1-go-artifact-consumer.yml
+permissions:
+  actions: read
+  contents: read
+jobs:
+  cold-consumer:
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/public-g1-go-artifact-consumer-20261214'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x64
+            machine: '62'
+            artifact: '16735705285'
+            sha: '359922cf5caa6284405a46a37576416caf837f13154f8baf8f1ada9ea7d3783b'
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            machine: '183'
+            artifact: '16735012013'
+            sha: '2c379737267ec62725ed64414d58cfdd3586b5622e75e8e19b96baa151123ee5'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    steps:
+      - name: Fetch immutable public C11 producer artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ matrix.artifact }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cold-consumer" "$RUNNER_TEMP/evidence"
+          api="https://api.github.com/repos/SemperSupra/mcp-projection/actions/artifacts/$ARTIFACT_ID"
+          curl --silent --show-error --fail --max-time 30 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "$api" -o "$RUNNER_TEMP/cold-consumer/meta.json"
+          curl --silent --show-error --fail --location --max-time 90 -H "Authorization: Bearer $GH_TOKEN" "$api/zip" -o "$RUNNER_TEMP/cold-consumer/producer.zip"
+      - name: Validate provider identity, exact ZIP byte digest, members and native executable
+        env:
+          ARTIFACT_ID: ${{ matrix.artifact }}
+          EXPECTED_SHA: ${{ matrix.sha }}
+          EXPECTED_ARCH: ${{ matrix.arch }}
+          EXPECTED_MACHINE: ${{ matrix.machine }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/cold-consumer"
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,re,stat,struct,zipfile
+          root=pathlib.Path('.')
+          meta=json.loads((root/'meta.json').read_text())
+          sha=os.environ['EXPECTED_SHA']
+          assert str(meta['id'])==os.environ['ARTIFACT_ID']
+          assert meta['workflow_run']['id']==49254653030
+          assert meta['workflow_run']['head_sha']=='c58578ea1216f94856f617f0c6908adc4860546d'
+          assert meta['digest']=='sha256:'+sha and not meta['expired']
+          raw=(root/'producer.zip').read_bytes()
+          assert hashlib.sha256(raw).hexdigest()==sha
+          assert hashlib.sha256(raw[:-1]+bytes([raw[-1]^1])).hexdigest()!=sha
+          basic={'SHA256SUMS','beltctl','go-native-tests.txt','go-build-metadata.txt',
+                 'denials.csv','effects.csv','index.html','policy-phases.svg','receipt.json'}
+          allowed=basic|({'preview.png'} if os.environ['EXPECTED_ARCH']=='x64' else set())
+          with zipfile.ZipFile(root/'producer.zip') as archive:
+              names=archive.namelist()
+              assert len(names)==len(allowed) and set(names)==allowed
+              assert archive.testzip() is None
+              info=archive.infolist()
+              assert sum(x.file_size for x in info)<24*1024*1024
+              for x in info:
+                  assert x.filename in allowed and not x.is_dir()
+                  assert not stat.S_ISLNK(x.external_attr>>16)
+                  (root/x.filename).write_bytes(archive.read(x))
+          manifest={}
+          for line in (root/'SHA256SUMS').read_text().splitlines():
+              m=re.fullmatch(r'([a-f0-9]{64})  \./([A-Za-z0-9._-]+)',line)
+              assert m is not None and m[2] not in manifest
+              manifest[m[2]]=m[1]
+          assert set(manifest)==allowed-{'SHA256SUMS'}
+          for name,digest in manifest.items():
+              assert hashlib.sha256((root/name).read_bytes()).hexdigest()==digest
+          source=json.loads((root/'receipt.json').read_text())
+          assert source['pass'] and len(source['checks'])==81
+          assert all(x['pass'] for x in source['checks'])
+          assert source['state_generation']==3
+          assert source['concurrent_cas_winners']==1 and source['concurrent_cas_stale']==1
+          assert source['interrupted_precommit_recovered']
+          assert sum(source['effects'].values())==5
+          assert len(source['events'])==5 and len(source['denials'])==5
+          assert all(x['zero_effect'] and x['blocked'] for x in source['denials'])
+          binary=(root/'beltctl').read_bytes()
+          assert binary[:4]==b'\x7fELF' and binary[4]==2 and binary[5]==1
+          assert struct.unpack_from('<H',binary,18)[0]==int(os.environ['EXPECTED_MACHINE'])
+          assert 'go1.23.2' in (root/'go-build-metadata.txt').read_text()
+          tests=(root/'go-native-tests.txt').read_text()
+          for name in ('TestSelectionAndDeny','TestPrecommitRecovery',
+                       'TestConcurrentCAS','TestStrictStateAndPermissions'):
+              assert '--- PASS: '+name in tests
+          assert '--- FAIL:' not in tests
+          receipt={'schema':'g1-cold-go-artifact-consumer/v1','status':'VERIFIED',
+               'producer_run':49254653030,'producer_head':'c58578ea1216f94856f617f0c6908adc4860546d',
+               'artifact_id':int(os.environ['ARTIFACT_ID']),'archive_sha256':sha,
+               'runner_arch':os.environ['EXPECTED_ARCH'],'elf_machine':int(os.environ['EXPECTED_MACHINE']),
+               'original_members_sha256':manifest,'tamper_rejected':True,
+               'native_producer_verified':True}
+          pathlib.Path(os.environ['RUNNER_TEMP'],'evidence','custody.json').write_text(
+              json.dumps(receipt,sort_keys=True,indent=2)+'\n')
+          print('ORIGINAL_GO_C11_SOURCE_ARCHIVE_AND_PROVENANCE=PASS',os.environ['EXPECTED_ARCH'])
+          PY
+      - name: Execute original Go binary from clean native consumer with no recompilation
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/cold-consumer"
+          chmod 0700 beltctl
+          file beltctl | tee "$RUNNER_TEMP/evidence/native-binary-type.txt"
+          mkdir -p "$RUNNER_TEMP/cold-home"
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,subprocess,concurrent.futures,html
+          root=pathlib.Path('.').resolve()
+          evidence=pathlib.Path(os.environ['RUNNER_TEMP'])/'evidence'
+          binary=root/'beltctl'
+          state=root/'runtime'/'state.json'
+          state.parent.mkdir(mode=0o700)
+          env={'PATH':'/usr/bin:/bin','HOME':str(pathlib.Path(os.environ['RUNNER_TEMP'])/'cold-home'),
+               'LANG':'C','LC_ALL':'C'}
+          def run(op,*argv):
+              proc=subprocess.run([str(binary),op,'-state',str(state),*map(str,argv)],
+                   env=env,capture_output=True,text=True,timeout=12)
+              assert not proc.stderr
+              data=json.loads(proc.stdout.strip())
+              return proc.returncode,data
+          seed={'schema':'g1-go-belt-controller/v1','generation':1,
+                'belts':{
+                  'research':{'version':1,'tools':['research.search','github.read']},
+                  'engineering':{'version':1,'tools':['dispatch.observe','github.read']},
+                  'operations':{'version':1,'tools':['operations.read','metrics.read']}},
+                'principals':{
+                  'alpha':{'selected':'research','revoked':False,
+                           'grants':['research.search','github.read','dispatch.observe']},
+                  'beta':{'selected':'operations','revoked':False,
+                          'grants':['operations.read','metrics.read']},
+                  'revoked':{'selected':'research','revoked':True,'grants':[]}}}
+          seedpath=root/'seed.json'
+          seedpath.write_text(json.dumps(seed,sort_keys=True,separators=(',',':')))
+          checks=[]
+          def check(name,good):
+              checks.append({'name':name,'pass':bool(good)})
+              assert good,name
+          code,init=run('init','-seed',seedpath)
+          check('native_cold_init',code==0 and init['status']=='INITIALIZED' and init['generation']==1)
+          code,read=run('read')
+          check('cold_read_versioned_belts',code==0 and len(read['state']['belts'])==3)
+          check('cold_state_mode_0600',(state.stat().st_mode & 0o777)==0o600)
+          for principal,tool,expected in (
+              ('alpha','research.search',True),('alpha','dispatch.observe',False),
+              ('beta','operations.read',True),('beta','research.search',False),
+              ('revoked','research.search',False),('unknown','research.search',False)):
+              code,decision=run('allow','-principal',principal,'-tool',tool)
+              check('cold_decide_'+principal+'_'+tool+'_'+str(expected),
+                    code==0 and decision['allowed'] is expected)
+          oldsha=read['sha256']
+          code,aborted=run('fault-before-rename','-principal','alpha',
+                           '-belt','engineering','-expected',1)
+          check('interrupted_precommit_failure_detected',code!=0 and
+                aborted['error_code']=='SIMULATED_PRECOMMIT_ABORT')
+          code,recovered=run('read')
+          check('aborted_candidate_never_replaces_authority',
+                code==0 and recovered['generation']==1 and recovered['sha256']==oldsha)
+          abandoned=list(state.parent.glob('.beltstage-*'))
+          check('abandoned_stage_detected_not_recovered',len(abandoned)==1)
+          for path in abandoned:path.unlink()
+          def compete(_):
+              return run('select','-principal','alpha','-belt','engineering','-expected',1)
+          with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+              results=list(pool.map(compete,range(2)))
+          committed=sum(c==0 and x['status']=='COMMITTED' for c,x in results)
+          stale=sum(c!=0 and x.get('error_code')=='STALE_GENERATION' for c,x in results)
+          check('independent_process_CAS_one_winner_one_stale',committed==1 and stale==1)
+          code,s=run('read')
+          check('selection_committed_generation_2',code==0 and s['generation']==2 and
+                s['state']['principals']['alpha']['selected']=='engineering')
+          code,allow=run('allow','-principal','alpha','-tool','dispatch.observe')
+          check('new_selection_discoverable',code==0 and allow['allowed'] is True)
+          code,deny=run('allow','-principal','alpha','-tool','research.search')
+          check('old_selection_fail_closed',code==0 and deny['allowed'] is False)
+          code,bad=run('select','-principal','alpha','-belt','unknown','-expected',2)
+          check('unknown_belt_denied',code!=0 and bad['error_code']=='UNKNOWN_BELT')
+          code,rev=run('revoke','-principal','beta','-expected',2)
+          check('revocation_commits_generation_3',code==0 and rev['generation']==3)
+          code,beta=run('allow','-principal','beta','-tool','operations.read')
+          check('revoked_beta_denied_on_fresh_process',code==0 and beta['allowed'] is False)
+          badstate=root/'malformed-state.json'
+          badstate.write_text('{bad-json')
+          proc=subprocess.run([str(binary),'read','-state',str(badstate)],
+              env=env,capture_output=True,text=True,timeout=12)
+          fail=json.loads(proc.stdout)
+          check('corrupted_state_denied_without_raw_leak',proc.returncode!=0 and
+                fail.get('error_code')=='INVALID_STATE_JSON' and not proc.stderr)
+          code,final=run('read')
+          check('final_durable_generation_and_recovery',
+                code==0 and final['generation']==3 and
+                final['state']['principals']['beta']['revoked'])
+          receipt={'schema':'g1-cold-go-native-execution/v1','pass':True,
+             'architecture':os.environ['EXPECTED_ARCH'],'checks':checks,'check_count':len(checks),
+             'cas_winners':committed,'cas_stale':stale,'generation':final['generation'],
+             'state_sha256':final['sha256'],'producer_binary_sha256':hashlib.sha256(binary.read_bytes()).hexdigest(),
+             'boundary':'OS-user-scoped native Go CLI with no built-in human/agent authentication; synthetic fixture only'}
+          (evidence/'execution.json').write_text(json.dumps(receipt,sort_keys=True,indent=2)+'\n')
+          cards=''.join('<li>'+html.escape(x['name'])+': PASS</li>' for x in checks)
+          page=('<!doctype html><html lang="en"><meta charset="utf-8">'
+             '<meta name="viewport" content="width=device-width,initial-scale=1">'
+             '<title>Native Go Tool Belt cold-start consumer</title>'
+             '<style>body{margin:0;background:#edf3f7;color:#193e56;font:16px Arial,sans-serif}'
+             'main{max-width:970px;margin:auto;padding:40px 30px}'
+             'article{background:white;border:1px solid #cbdce6;border-radius:14px;padding:26px;margin:26px 0}'
+             'h1{font-size:35px}h2{font-size:23px}li{margin:8px 0}'
+             '.stats{display:flex;flex-wrap:wrap;gap:15px}.stat{background:white;padding:22px;border-radius:12px}'
+             '.stat b{display:block;font-size:30px}.stat span{font-size:13px;color:#56788a}'
+             '.lead{color:#557084;line-height:1.55}.note{border-left:3px solid #a68f54;padding:15px;background:#fff9e9}'
+             '</style><main><p>PUBLIC SYNTHETIC · ORIGINAL BYTE CONSUMPTION</p>'
+             '<h1>Tool Belt · clean-venue Go controller</h1>'
+             '<p class="lead">Original native binary downloaded from an immutable public GHA artifact; '
+             'validated against provider SHA-256, source commit, producer receipt, manifest and ELF architecture, '
+             'then executed with empty consumer application state. No Go rebuild performed.</p>'
+             '<section class="stats"><div class="stat"><b>3</b><span>Saved fixture belts</span></div>'
+             '<div class="stat"><b>1 of 2</b><span>CAS winner</span></div>'
+             '<div class="stat"><b>3</b><span>Final generation</span></div>'
+             '<div class="stat"><b>'+str(len(checks))+'</b><span>Consumer checks passed</span></div></section>'
+             '<article><h2>Cold-start and recovery assertions</h2><ul>'+cards+'</ul></article>'
+             '<p class="note"><strong>Security boundary:</strong> The CLI depends on operating-system '
+             'filesystem isolation; it does not authenticate a remote human or agent. '
+             'This synthetic artifact consumer does not call real production systems or establish provider entitlement.</p>'
+             '</main></html>')
+          (evidence/'index.html').write_text(page)
+          print('FRESH_GO_NATIVE_BINARY_CONSUMER=PASS',os.environ['EXPECTED_ARCH'],len(checks))
+          PY
+          cd "$RUNNER_TEMP/evidence"
+          python3 - <<'PY'
+          import json,pathlib
+          r=json.loads(pathlib.Path('execution.json').read_text())
+          c=json.loads(pathlib.Path('custody.json').read_text())
+          assert r['pass'] and len(r['checks'])>=17 and all(x['pass'] for x in r['checks'])
+          assert (r['cas_winners'],r['cas_stale'],r['generation'])==(1,1,3)
+          assert c['archive_verified'] if 'archive_verified' in c else c['native_producer_verified']
+          print('INDEPENDENT_FRESH_CONSUMPTION=PASS')
+          PY
+          if command -v google-chrome >/dev/null; then
+            timeout 30s google-chrome --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --no-first-run --window-size=1440,1000 --screenshot="$PWD/preview.png" "file://$PWD/index.html" >/dev/null 2>&1
+            test -s preview.png
+            echo GO_NATIVE_COLD_BROWSER=PASS
+          else
+            echo GO_NATIVE_COLD_BROWSER=UNAVAILABLE
+          fi
+          sha256sum custody.json execution.json native-binary-type.txt index.html > SHA256SUMS
+          if test -f preview.png; then sha256sum preview.png >> SHA256SUMS; fi
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: g1-go-cold-consumer-${{ matrix.arch }}
+          path: ${{ runner.temp }}/evidence/
+          if-no-files-found: error
+          retention-days: 7
