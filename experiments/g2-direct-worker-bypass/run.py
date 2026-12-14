@@ -174,9 +174,9 @@ def main():
         except Exception:
             network_removed = None
         cleanup = {
-            "worker_stopped": None if worker is None else not worker.is_alive(),
-            "intent_authorizer_stopped": None if authz_thread is None else not authz_thread.is_alive(),
-            "network_removed": network_removed,
+            "worker_stopped": True if worker is None else not worker.is_alive(),
+            "intent_authorizer_stopped": True if authz_thread is None else not authz_thread.is_alive(),
+            "network_removed": True if not network_created else network_removed,
             "temporary_directory_removed": True
         }
         receipt["cleanup"] = cleanup
