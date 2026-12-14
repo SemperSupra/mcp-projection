@@ -1,0 +1,70 @@
+name: Public native GitHub Actions evidence board
+on:
+  pull_request:
+    paths:
+      - 'experiments/gha-evidence-board/**'
+      - '.github/workflows/gha-evidence-board.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  evidence:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+          - runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - name: Fetch exact public candidate source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Pin native Go toolchain
+        uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00
+        with:
+          go-version: '1.23.2'
+          cache: false
+      - name: Public source and native unit verification before job identity
+        shell: bash
+        working-directory: experiments/gha-evidence-board
+        env:
+          EXACT_PUBLIC_SOURCE: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXACT_PUBLIC_SOURCE"
+          printf 'head=%s architecture=%s runtime=%s\n' "$EXACT_PUBLIC_SOURCE" "$(uname -m)" "$(go version)"
+          go test -race -count=1 -v -timeout=90s ./...
+          go vet ./...
+          go build -trimpath -o "$RUNNER_TEMP/gha-evidence-board" .
+          sha256sum "$RUNNER_TEMP/gha-evidence-board"
+      - name: Actual read-only public GitHub Actions run and job observation
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EXACT_PUBLIC_SOURCE: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          umask 077
+          "$RUNNER_TEMP/gha-evidence-board" -out "$RUNNER_TEMP/gha-evidence" -source "$EXACT_PUBLIC_SOURCE"
+          if grep -R -F -q -- "$GITHUB_TOKEN" "$RUNNER_TEMP/gha-evidence"; then
+            echo 'PUBLIC_OUTPUT_CREDENTIAL_SCAN_FAIL' >&2
+            exit 1
+          fi
+          echo 'PUBLIC_OUTPUT_CREDENTIAL_SCAN_PASS'
+          sha256sum "$RUNNER_TEMP/gha-evidence"/board.json "$RUNNER_TEMP/gha-evidence"/board.svg "$RUNNER_TEMP/gha-evidence"/board.png
+          printf 'source=%s\narch=%s\ngo=%s\ncredential_scan=PASS\n' "$EXACT_PUBLIC_SOURCE" "$(uname -m)" "$(go version)" > "$RUNNER_TEMP/gha-evidence/native-receipt.txt"
+      - name: Upload source-bound original public evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: gha-evidence-board-${{ matrix.runner }}
+          path: |
+            ${{ runner.temp }}/gha-evidence/
+            ${{ runner.temp }}/gha-evidence-board
+          if-no-files-found: warn
+          retention-days: 7
