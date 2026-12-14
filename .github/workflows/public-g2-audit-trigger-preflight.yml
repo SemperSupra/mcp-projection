@@ -1,0 +1,84 @@
+name: Public PostgreSQL audit-trigger preflight
+on:
+  pull_request:
+    types: [opened, synchronize]
+    paths:
+      - experiments/g3-audit-trigger-preflight/**
+      - .github/workflows/public-g2-audit-trigger-preflight.yml
+permissions:
+  contents: read
+jobs:
+  trigger-preflight:
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/public-g2-trigger-preflight-20261214'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Pin source, image digest, and native platform
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          python3 -m py_compile experiments/g3-audit-trigger-preflight/preflight.py
+          docker pull docker.io/pgvector/pgvector@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
+          actual="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' docker.io/pgvector/pgvector@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061)"
+          case "$EXPECTED_ARCH:$actual:$(uname -m)" in
+            x64:linux/amd64:x86_64|arm64:linux/arm64:aarch64) ;;
+            *) echo "NATIVE_ARCH_MISMATCH"; exit 1 ;;
+          esac
+          echo "PG_NATIVE_ARCH=PASS $actual"
+          mkdir -p "$RUNNER_TEMP/toolbelt-g2-trigger-preflight"
+      - name: Execute isolated PostgreSQL trigger and failed-insert canary
+        run: |
+          set -euo pipefail
+          timeout 200s python3 experiments/g3-audit-trigger-preflight/preflight.py \
+            --image docker.io/pgvector/pgvector@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061 \
+            --arch "${{ matrix.arch }}" --out "$RUNNER_TEMP/toolbelt-g2-trigger-preflight"
+      - name: Independently verify SQLSTATE, trigger effect, recovery, and fixture identity
+        if: success()
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/toolbelt-g2-trigger-preflight"
+          python3 - <<'PY'
+          import json, pathlib
+          r=json.loads(pathlib.Path("receipt.json").read_text())
+          assert r["pass"] and all(c["pass"] for c in r["checks"])
+          assert r["image"]=="docker.io/pgvector/pgvector@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061"
+          assert r["postgres_arch"]==r["expected_arch"]
+          assert r["malformed"]["rejected"] and r["malformed"]["sqlstate"]=="42601"
+          assert r["function_create"]["success"] and r["trigger_create"]["success"]
+          assert r["canary"]["rejected"] and r["canary"]["sqlstate"]=="P0001"
+          assert r["rows"]=={"before_fault":1,"after_fault":1,"after_recovery":2}
+          assert r["recovery_insert"]["success"] and r["cleanup_scope"]=="one disposable local postgres container"
+          print("INDEPENDENT_PG_TRIGGER_PREFLIGHT=PASS",r["expected_arch"])
+          PY
+      - name: Retire only this PostgreSQL fixture
+        if: always()
+        run: |
+          set -euo pipefail
+          docker rm -f toolbelt-g2-trigger-preflight-db >/dev/null 2>&1 || true
+          docker network rm toolbelt-g2-trigger-preflight-net >/dev/null 2>&1 || true
+          test -z "$(docker ps -aq --filter name=^/toolbelt-g2-trigger-preflight-db$)"
+          ! docker network inspect toolbelt-g2-trigger-preflight-net >/dev/null 2>&1
+          echo PG_TRIGGER_PREFLIGHT_SCOPED_RETIREMENT=PASS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: toolbelt-g2-trigger-preflight-${{ matrix.arch }}
+          path: ${{ runner.temp }}/toolbelt-g2-trigger-preflight/
+          if-no-files-found: warn
+          retention-days: 7
