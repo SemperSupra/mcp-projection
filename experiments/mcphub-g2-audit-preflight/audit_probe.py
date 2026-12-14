@@ -49,7 +49,7 @@ def main():
     catalog=[]
     recorded=[]
     state={
-        "schema":"mcphub-native-g2-db-audit-failure/v1",
+        "schema":"mcphub-native-g2-audit-preflight/v2",
         "source_tag":"v1.3.13",
         "source_commit":"30e46e4cb723f5fd5ec0724b711cddb50ec733fd",
         "donor_source":"SemperSupra/mcp-projection@c418a6a55962708f4a1b82331a073626ccdfa7a0",
@@ -406,12 +406,9 @@ def main():
                   all(v==0 for k,v in counts.items() if k not in
                       ("svc01","svc05","svc09")))
 
-            # C25: real shipping MCPHub DB-backed tool-call activity failure.
-            # The first five C19 effect checks above are frozen controls.
-            def pgsql(sql, fail_allowed=False):
-                return m.check_cli("docker","exec",PG_CONTAINER,
-                        "psql","-U","mcphub","-d","mcphub",
-                        "-v","ON_ERROR_STOP=1","-At","-c",sql,timeout=12)
+            # C27 stage B: activity-row fault on actual shipping MCPHub.
+            # Previous native 12/60 checks are immutable prerequisite controls.
+            state["effects"]=count_logs(data)
             def row_count():
                 result=pgsql("SELECT COUNT(*) FROM public.activities;")
                 if result.returncode!=0:
@@ -430,25 +427,23 @@ def main():
                   pre_rows==audit_rows_before+1 and
                   pre_effects["svc05"]==effects_before["svc05"]+1,
                   {"row_delta":pre_rows-audit_rows_before,"http":pre["http"]})
-            trigger_sql=(
-                "CREATE OR REPLACE FUNCTION public.tb_g2_reject_activity() "
-                "RETURNS trigger LANGUAGE plpgsql AS $ BEGIN "
-                "RAISE EXCEPTION 'SYNTHETIC_G2_ACTIVITY_INSERT_BLOCK'; "
-                "END; $; "
+            func=pgsql(func_sql)
+            check("g2_actual_db_function_created_from_prequalified_sql",
+                  func.returncode==0,{"sqlstate":sqlstate(func)})
+            trigger=pgsql(
                 "CREATE TRIGGER tb_g2_activity_denied BEFORE INSERT "
                 "ON public.activities FOR EACH ROW "
                 "EXECUTE FUNCTION public.tb_g2_reject_activity();")
-            trigger=pgsql(trigger_sql)
             check("g2_actual_db_before_insert_trigger_created",
-                  trigger.returncode==0)
+                  trigger.returncode==0,{"sqlstate":sqlstate(trigger)})
             canary=pgsql("INSERT INTO public.activities "
                          "(server,tool,duration,status) "
                          "VALUES ('synthetic-canary','read',0,'success');",
                          fail_allowed=True)
+            actual_sqlstate=sqlstate(canary)
             check("g2_postgres_insert_failure_injection_proven",
-                  canary.returncode!=0 and
-                  "SYNTHETIC_G2_ACTIVITY_INSERT_BLOCK" in
-                  (canary.stderr or ""),{"db_insert_refused":True})
+                  canary.returncode!=0 and actual_sqlstate=="P0001",
+                  {"db_insert_refused":True,"sqlstate":actual_sqlstate})
             check("g2_probe_did_not_insert_activity_row",
                   row_count()==pre_rows)
             fault_before=count_logs(data)
@@ -463,6 +458,7 @@ def main():
             call_allowed=(call_status==200 and
                           not answer.get("error") and
                           answer.get("result",{}).get("isError") is not True)
+            state["effects"]=effect_after_fault
             check("g2_fault_trial_observed_one_bounded_native_call",
                   fault_effect_delta in (0,1) and
                   isinstance(call_status,int) and 100<=call_status<=599,
@@ -500,7 +496,7 @@ def main():
             check("g2_provider_emitted_activity_insert_error",
                   logged,{"expected_error_observed":logged})
             audit={
-                "schema":"mcphub-native-g2-activity-persistence-fault/v1",
+                "schema":"mcphub-native-g2-activity-persistence-fault/v2",
                 "provider_source":state["source_commit"],
                 "provider_image":m.IMAGE,
                 "pg_image":state["pg_image"],
@@ -522,6 +518,7 @@ def main():
                             "activity_delta":row_after_recovery-row_before_recovery,
                             "upstream_effect_delta":recover["target_effect_delta"]},
                 "complete_g2_acceptance":False,
+                "real_postgresql_preflight_sqlstate":state["pg_preflight"]["actual_sqlstate"],
                 "notes":[
                     "G2 experiment success is separate from product fail-closed security acceptance",
                     "PostgreSQL test-only insert fault only; no external account or secret used",
@@ -622,7 +619,7 @@ def main():
         state["check_count"]=len(checks)
         state["pass_count"]=sum(x["pass"] for x in checks)
         (out/"receipt.json").write_text(json.dumps(state,indent=2,sort_keys=True)+"\n")
-        print("MCPHUB_NATIVE_G2_DB_AUDIT",json.dumps({
+        print("MCPHUB_NATIVE_G2_AUDIT_PREFLIGHT",json.dumps({
             "pass":state["pass"],"arch":a.arch,
             "checks":len(checks),"passed":state["pass_count"],
             "catalog_count":state.get("catalog_count"),
