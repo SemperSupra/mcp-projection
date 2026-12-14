@@ -1,6 +1,7 @@
 """Independent provider readback and actual report rendering; stdlib only."""
 import csv, html, json, pathlib, sys, urllib.request, xml.etree.ElementTree as ET
 out = pathlib.Path(sys.argv[1])
+job_token = pathlib.Path(sys.argv[2]).read_text() if len(sys.argv) == 3 else ""
 r = json.loads((out / "observations.json").read_text())
 assert r["schema"] == "public-repository-observation/v1"
 assert r["transport"] == "mcp-streamable-http" and r["nonallowlisted_denied"] is True
@@ -15,6 +16,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 for row in rows:
     req = urllib.request.Request("https://api.github.com/repos/" + row["full_name"], headers={"Accept":"application/vnd.github+json","User-Agent":"public-observer-independent-oracle","X-GitHub-Api-Version":"2022-11-28"})
+    if job_token:
+        req.add_header("Authorization", "Bearer " + job_token)
     with opener.open(req, timeout=15) as resp:
         assert resp.status == 200
         other = json.loads(resp.read(262145))

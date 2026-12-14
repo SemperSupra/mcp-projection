@@ -10,6 +10,7 @@ import (
  "log"
  "net/http"
  "os"
+ "strings"
  "time"
 
  "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -50,7 +51,10 @@ func observe(ctx context.Context, client *http.Client, name string) (Observation
  resp,err:=client.Do(req)
  if err!=nil{return out,errors.New("public provider request unavailable")}
  defer resp.Body.Close()
- if resp.StatusCode!=200{return out,fmt.Errorf("public provider status %d",resp.StatusCode)}
+ if resp.StatusCode!=200{
+  // Report only a bounded status, not response body, headers or credentials.
+  return out,fmt.Errorf("public provider status %d",resp.StatusCode)
+ }
  raw,err:=io.ReadAll(io.LimitReader(resp.Body,262145))
  if err!=nil||len(raw)>262144{return out,errors.New("invalid provider response size")}
  if json.Unmarshal(raw,&out)!=nil||out.ID!=expectedIDs[name]||out.FullName!=name||out.Private==nil||*out.Private||out.Visibility!="public"||out.DefaultBranch==""||out.Archived==nil||out.Stars<0||out.Forks<0 {
@@ -61,15 +65,44 @@ func observe(ctx context.Context, client *http.Client, name string) (Observation
  return out,nil
 }
 
-func publicClient() *http.Client {
+// Credential is attached only at the fixed provider GET effect boundary.
+type nativeReadTransport struct { next http.RoundTripper; token string }
+func (t nativeReadTransport) RoundTrip(r *http.Request)(*http.Response,error) {
+ if r.Method!="GET"||r.URL.Scheme!="https"||r.URL.Host!="api.github.com"||r.URL.User!=nil||r.URL.RawQuery!=""||r.URL.RawPath!=""||!strings.HasPrefix(r.URL.Path,"/repos/")||!allowed(strings.TrimPrefix(r.URL.Path,"/repos/")){
+  return nil,errors.New("provider transport outside allowlist")
+ }
+ r=r.Clone(r.Context())
+ if t.token!="" {r.Header.Set("Authorization","Bearer "+t.token)} else {r.Header.Del("Authorization")}
+ return t.next.RoundTrip(r)
+}
+func readJobToken() (string,error) {
+ if os.Getenv("PUBLIC_OBSERVER_JOB_AUTH")!="1" {return "",nil}
+ const path="/run/secrets/public_observer_api"
+ info,err:=os.Lstat(path)
+ if err!=nil||!info.Mode().IsRegular()||info.Mode().Perm()!=0400{return "",errors.New("job credential mount missing or invalid")}
+ f,err:=os.Open(path)
+ if err!=nil{return "",errors.New("job credential unreadable")}
+ defer f.Close()
+ opened,err:=f.Stat()
+ if err!=nil||!opened.Mode().IsRegular()||!os.SameFile(info,opened){return "",errors.New("job credential mount changed")}
+ b,err:=io.ReadAll(io.LimitReader(f,1025))
+ if err!=nil||len(b)<20||len(b)>1024{return "",errors.New("job credential size invalid")}
+ token:=string(b)
+ for _,c:=range token {if !((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_'||c=='-'||c=='.'){return "",errors.New("job credential syntax invalid")}}
+ log.Print("NATIVE_JOB_CREDENTIAL_MOUNT=PASS")
+ return token,nil
+}
+func publicClient(token string) *http.Client {
  t:=http.DefaultTransport.(*http.Transport).Clone()
  t.Proxy=nil
- return &http.Client{Transport:t,Timeout:12*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
+ return &http.Client{Transport:nativeReadTransport{next:t,token:token},Timeout:12*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
 }
 
 func serve() error {
  s:=mcp.NewServer(&mcp.Implementation{Name:"public-repository-observer",Version:"0.1.0"},nil)
- c:=publicClient()
+ token,err:=readJobToken()
+ if err!=nil{return err}
+ c:=publicClient(token)
  mcp.AddTool(s,&mcp.Tool{Name:"observe_public_repository",Description:"Observe one allowlisted public upstream repository. Read only; no credentials or arbitrary URLs."},
   func(ctx context.Context,_ *mcp.CallToolRequest,a Args)(*mcp.CallToolResult,Observation,error){
    o,e:=observe(ctx,c,a.Repository)

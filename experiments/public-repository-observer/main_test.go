@@ -24,3 +24,20 @@ func TestIdentityAndVisibilityDenial(t *testing.T){
   if _,e:=observe(context.Background(),c,"golang/go");e==nil{t.Fatal("bad identity accepted")}
  }
 }
+
+func TestJobCredentialTransportBoundary(t *testing.T){
+ calls:=0
+ x:=nativeReadTransport{token:strings.Repeat("x",40),next:transport(func(r *http.Request)(*http.Response,error){
+  calls++
+  if r.Header.Get("Authorization")!="Bearer "+strings.Repeat("x",40){t.Fatal("missing bounded synthetic header")}
+  return &http.Response{StatusCode:200,Body:io.NopCloser(strings.NewReader("{}"))},nil
+ })}
+ for _,url:=range []string{"https://example.org/repos/golang/go","https://api.github.com/repos/outside/allowlist","https://api.github.com/repos/golang/go?redirect=true","http://api.github.com/repos/golang/go"} {
+  req,_:=http.NewRequest("GET",url,nil)
+  if _,e:=x.RoundTrip(req);e==nil{t.Fatal("unapproved request reached provider")}
+ }
+ req,_:=http.NewRequest("PATCH","https://api.github.com/repos/golang/go",nil)
+ if _,e:=x.RoundTrip(req);e==nil||calls!=0{t.Fatal("unapproved effect reached provider")}
+ req,_=http.NewRequest("GET","https://api.github.com/repos/golang/go",nil)
+ resp,e:=x.RoundTrip(req);if e!=nil||calls!=1{t.Fatal("allowed read not executed")};resp.Body.Close()
+}
