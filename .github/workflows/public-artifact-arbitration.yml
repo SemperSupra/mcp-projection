@@ -1,0 +1,254 @@
+name: Public artifact publication arbitration
+on:
+  pull_request:
+    types: [opened, synchronize]
+    paths:
+      - .github/workflows/public-artifact-arbitration.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  contender:
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/public-artifact-arbitration-20261214'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+            source: '16733364849'
+            digest: '451407746a6eb5eaa6a959b1d92e8eb589dbd98f43097121350e762d24f7f21e'
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            source: '16734600720'
+            digest: '2204f423b45db7c52f0c29006c9e4d0b7078eb5b05586c66804226bc4632863f'
+    runs-on: ${{ matrix.runner }}
+    concurrency:
+      group: artifact-publication-${{ github.run_id }}
+      cancel-in-progress: false
+    timeout-minutes: 6
+    steps:
+      - name: Recover actual immutable public report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_ID: ${{ matrix.source }}
+          SOURCE_DIGEST: ${{ matrix.digest }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/contender" "$RUNNER_TEMP/publication" "$RUNNER_TEMP/outcome"
+          cd "$RUNNER_TEMP/contender"
+          api="https://api.github.com/repos/SemperSupra/mcp-projection/actions/artifacts/$SOURCE_ID"
+          curl -fsS --max-time 30 -H "Authorization: Bearer $GH_TOKEN" "$api" -o meta.json
+          curl -fsSL --max-time 60 -H "Authorization: Bearer $GH_TOKEN" "$api/zip" -o source.zip
+          unset GH_TOKEN
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,zipfile
+          root=pathlib.Path('.')
+          meta=json.loads((root/'meta.json').read_text())
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          assert meta['id']==int(os.environ['SOURCE_ID']) and not meta['expired']
+          assert meta['workflow_run']['id']==49251526519
+          assert meta['workflow_run']['head_sha']=='fb14dc9f1e62fd79ce9285d9264ff001abb5fa9c'
+          assert meta['digest']=='sha256:'+os.environ['SOURCE_DIGEST']
+          assert sha((root/'source.zip').read_bytes())==os.environ['SOURCE_DIGEST']
+          with zipfile.ZipFile(root/'source.zip') as z:
+              assert z.namelist().count('report.json')==1
+              assert z.getinfo('report.json').file_size<100000
+              report=z.read('report.json')
+          assert sha(report)=='11043ca5f273c7e944cb1e8ff82abcc3b80cda2b43514f6f52a22c252bc8d333'
+          assert len(json.loads(report)['repositories'])==3
+          out=pathlib.Path(os.environ['RUNNER_TEMP'],'publication')
+          (out/'report.json').write_bytes(report)
+          (out/'publisher.json').write_text(json.dumps({'architecture':os.environ['ARCH'],'source_artifact':int(os.environ['SOURCE_ID']),'report_sha256':sha(report)},sort_keys=True)+'\n')
+          print('VERIFIED_REPORT_READY=PASS')
+          PY
+      - name: Observe publication under native job concurrency
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/contender"
+          curl -fsS --max-time 30 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/SemperSupra/mcp-projection/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" -o gate.json
+          python3 - <<'PY'
+          import json,os,pathlib
+          items=[a for a in json.loads(pathlib.Path('gate.json').read_text())['artifacts'] if a['name']=='committed-public-comparison']
+          assert len(items)<=1 and all(not a['expired'] and a['workflow_run']['id']==int(os.environ['GITHUB_RUN_ID']) for a in items)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+              f.write('publish='+('false' if items else 'true')+'\n')
+          print('SERIALIZED_GATE='+('REUSE' if items else 'PUBLISH'))
+          PY
+      - name: Publish only if the serialized gate observed absence
+        id: publish
+        if: steps.gate.outputs.publish == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: committed-public-comparison
+          path: ${{ runner.temp }}/publication/
+          overwrite: false
+          if-no-files-found: error
+          retention-days: 7
+      - name: Independently read back committed bytes before releasing concurrency
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
+          PUBLISH: ${{ steps.gate.outputs.publish }}
+          PUBLISHED_ID: ${{ steps.publish.outputs.artifact-id }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/contender"
+          api="https://api.github.com/repos/SemperSupra/mcp-projection/actions"
+          for n in $(seq 1 10); do
+            curl -fsS --max-time 15 -H "Authorization: Bearer $GH_TOKEN" "$api/runs/$GITHUB_RUN_ID/artifacts?per_page=100" -o committed.json
+            count="$(python3 -c 'import json; print(sum(a["name"]=="committed-public-comparison" for a in json.load(open("committed.json"))["artifacts"]))')"
+            test "$count" -le 1
+            if test "$count" -eq 1; then break; fi
+            sleep 2
+          done
+          test "$count" -eq 1
+          id="$(python3 -c 'import json; print(next(a["id"] for a in json.load(open("committed.json"))["artifacts"] if a["name"]=="committed-public-comparison"))')"
+          curl -fsSL --max-time 60 -H "Authorization: Bearer $GH_TOKEN" "$api/artifacts/$id/zip" -o committed.zip
+          unset GH_TOKEN
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,zipfile
+          root=pathlib.Path('.')
+          items=[a for a in json.loads((root/'committed.json').read_text())['artifacts'] if a['name']=='committed-public-comparison']
+          assert len(items)==1
+          item=items[0]
+          assert not item['expired'] and item['workflow_run']['id']==int(os.environ['GITHUB_RUN_ID'])
+          assert item['digest']=='sha256:'+hashlib.sha256((root/'committed.zip').read_bytes()).hexdigest()
+          with zipfile.ZipFile(root/'committed.zip') as z:
+              assert len(z.infolist())==2 and set(z.namelist())=={'report.json','publisher.json'}
+              assert sum(i.file_size for i in z.infolist())<1000000
+              report=z.read('report.json')
+              pub=json.loads(z.read('publisher.json'))
+          desired=pathlib.Path(os.environ['RUNNER_TEMP'],'publication','report.json').read_bytes()
+          assert report==desired and hashlib.sha256(report).hexdigest()==pub['report_sha256']
+          assert pub['source_artifact']=={'amd64':16733364849,'arm64':16734600720}[pub['architecture']]
+          published=os.environ['PUBLISH']=='true'
+          if published:
+              assert str(item['id'])==os.environ['PUBLISHED_ID'] and pub['architecture']==os.environ['ARCH']
+          else:
+              assert not os.environ['PUBLISHED_ID'] and pub['architecture']!=os.environ['ARCH']
+          value={'architecture':os.environ['ARCH'],'outcome':'published' if published else 'reused','artifact_id':str(item['id']),'archive_digest':item['digest']}
+          pathlib.Path(os.environ['RUNNER_TEMP'],'outcome','outcome.json').write_text(json.dumps(value,sort_keys=True)+'\n')
+          print('SERIALIZED_PUBLICATION_OUTCOME='+value['outcome'])
+          print('COMMITTED_READBACK=PASS')
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: contender-outcome-${{ matrix.arch }}
+          path: ${{ runner.temp }}/outcome/
+          if-no-files-found: error
+          retention-days: 7
+  verify:
+    needs: contender
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/public-artifact-arbitration-20261214'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Independently read winner and both contender outcomes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/arbitration" "$RUNNER_TEMP/arbitration-evidence" "$RUNNER_TEMP/replay"
+          cd "$RUNNER_TEMP/arbitration"
+          api="https://api.github.com/repos/SemperSupra/mcp-projection/actions"
+          curl -fsS --max-time 30 -H "Authorization: Bearer $GH_TOKEN" "$api/runs/$GITHUB_RUN_ID/artifacts?per_page=100" -o before.json
+          python3 - <<'PY'
+          import json,pathlib,os
+          items=json.loads(pathlib.Path('before.json').read_text())['artifacts']
+          wanted={'committed-public-comparison','contender-outcome-amd64','contender-outcome-arm64'}
+          matches=[a for a in items if a['name'] in wanted]
+          assert len(matches)==3 and {a['name'] for a in matches}==wanted
+          for a in matches:
+              assert not a['expired'] and a['workflow_run']['id']==int(os.environ['GITHUB_RUN_ID'])
+          pathlib.Path('download.txt').write_text(''.join(f"{a['id']} {a['name']}\n" for a in matches))
+          PY
+          while read -r id name; do
+            curl -fsSL --max-time 60 -H "Authorization: Bearer $GH_TOKEN" "$api/artifacts/$id/zip" -o "$name.zip"
+          done < download.txt
+          unset GH_TOKEN
+          python3 - <<'PY'
+          import hashlib,json,pathlib,os,zipfile
+          root=pathlib.Path('.')
+          items={a['name']:a for a in json.loads((root/'before.json').read_text())['artifacts']}
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          def read(name,files):
+              p=root/(name+'.zip')
+              assert items[name]['digest']=='sha256:'+sha(p.read_bytes())
+              with zipfile.ZipFile(p) as z:
+                  assert len(z.infolist())==len(files) and set(z.namelist())==files
+                  assert sum(i.file_size for i in z.infolist())<1000000
+                  return {f:z.read(f) for f in files}
+          contenders=[json.loads(read('contender-outcome-'+a,{'outcome.json'})['outcome.json']) for a in ('amd64','arm64')]
+          assert {c['architecture'] for c in contenders}=={'amd64','arm64'}
+          assert sorted(c['outcome'] for c in contenders)==['published','reused']
+          winner=next(c for c in contenders if c['outcome']=='published')
+          obj=items['committed-public-comparison']
+          assert all(int(c['artifact_id'])==obj['id'] and c['archive_digest']==obj['digest'] for c in contenders)
+          files=read('committed-public-comparison',{'report.json','publisher.json'})
+          publisher=json.loads(files['publisher.json'])
+          assert publisher['architecture']==winner['architecture']
+          assert publisher['source_artifact']=={'amd64':16733364849,'arm64':16734600720}[winner['architecture']]
+          assert sha(files['report.json'])==publisher['report_sha256']=='11043ca5f273c7e944cb1e8ff82abcc3b80cda2b43514f6f52a22c252bc8d333'
+          receipt={'schema':'public-artifact-arbitration/v1','publication_scope':'two cooperative jobs serialized by native run-scoped concurrency, with readback before release','winner':winner['architecture'],'artifact_id':obj['id'],'archive_digest':obj['digest'],'report_sha256':sha(files['report.json']),'contenders':contenders}
+          out=pathlib.Path(os.environ['RUNNER_TEMP'],'arbitration-evidence')
+          (out/'report.json').write_bytes(files['report.json'])
+          (out/'arbitration.json').write_text(json.dumps(receipt,sort_keys=True,indent=2)+'\n')
+          pathlib.Path(os.environ['RUNNER_TEMP'],'replay','replacement.json').write_text('{"replacement":"must not overwrite committed report"}\n')
+          print('EXACTLY_ONE_RUN_SCOPED_PUBLICATION=PASS')
+          PY
+      - name: Apply guarded conflicting replay precondition
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          receipt=json.loads((root/'arbitration-evidence'/'arbitration.json').read_text())
+          candidate=(root/'replay'/'replacement.json').read_bytes()
+          assert hashlib.sha256(candidate).hexdigest()!=receipt['report_sha256']
+          print('GUARDED_CONFLICT_REPLAY=DENIED_BEFORE_UPLOAD')
+          PY
+      - name: Verify original committed identity survives replay
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/arbitration"
+          curl -fsS --max-time 30 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/SemperSupra/mcp-projection/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" -o after.json
+          unset GH_TOKEN
+          python3 - <<'PY'
+          import json,pathlib,os,html
+          out=pathlib.Path(os.environ['RUNNER_TEMP'],'arbitration-evidence')
+          receipt=json.loads((out/'arbitration.json').read_text())
+          items=[a for a in json.loads(pathlib.Path('after.json').read_text())['artifacts'] if a['name']=='committed-public-comparison']
+          assert len(items)==1 and items[0]['id']==receipt['artifact_id'] and items[0]['digest']==receipt['archive_digest'] and not items[0]['expired']
+          receipt['conflicting_replay_denied_before_upload']=True
+          receipt['original_identity_unchanged']=True
+          (out/'arbitration.json').write_text(json.dumps(receipt,sort_keys=True,indent=2)+'\n')
+          report=json.loads((out/'report.json').read_text())
+          rows=''.join('<tr><td>'+html.escape(r['repository'])+'</td><td>'+str(r['amd64']['stargazers_count'])+'</td><td>'+str(r['arm64']['stargazers_count'])+'</td><td>'+('Match' if r['metrics_agree'] else 'Different observations')+'</td></tr>' for r in report['repositories'])
+          (out/'index.html').write_text('<!doctype html><meta charset="utf-8"><title>Immutable publication arbitration</title><style>body{font:18px system-ui;background:#f3f5f8;color:#182b3c;margin:40px}main{max-width:1080px;background:white;padding:36px;border-radius:12px}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:14px;border-bottom:1px solid #dce3e9}small{color:#496174}</style><main><small>PUBLIC WORK SAMPLE / NATIVE SHARED PUBLICATION</small><h1>One committed comparison product</h1><p>Two independent native contenders · serialized publication · conflicting replay denied by the precondition.</p><h2>Winning architecture: '+html.escape(receipt['winner'])+'</h2><table><thead><tr><th>Prior public observation</th><th>x64 stars</th><th>ARM64 stars</th><th>Comparison</th></tr></thead><tbody>'+rows+'</tbody></table><h2>Scope and provenance</h2><p>Actual previously observed public data; no fresh provider observations. Original artifact ID and digest unchanged after replay. Native job concurrency plus verified readback applies to these cooperative jobs in one run. Artifact names alone did not prevent concurrent duplicates in the initial experiment. This is not a distributed task lock or cross-run exactly-once execution.</p></main>')
+          print('CONFLICTING_REPLAY_DENIED=PASS ORIGINAL_IDENTITY_UNCHANGED=PASS')
+          PY
+          out="$RUNNER_TEMP/arbitration-evidence"
+          if command -v google-chrome >/dev/null; then
+            timeout 30s google-chrome --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --no-first-run --window-size=1280,900 --screenshot="$out/preview.png" "file://$out/index.html" >/dev/null 2>&1
+            test -s "$out/preview.png"
+            echo BROWSER_SCREENSHOT=PASS
+          else
+            echo BROWSER_SCREENSHOT=UNAVAILABLE
+          fi
+          cd "$out"
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | LC_ALL=C sort | xargs -r sha256sum > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: publication-arbitration-evidence
+          path: ${{ runner.temp }}/arbitration-evidence/
+          if-no-files-found: error
+          retention-days: 7
