@@ -1,0 +1,34 @@
+# ORIGINAL synthetic Quadlet. Not production, do not install on Oracle.
+[Unit]
+Description=Public synthetic Quadlet generator test
+[Container]
+ContainerName=public-quadlet-fixture
+Image=quay.io/libpod/alpine:latest
+AutoUpdate=registry
+PublishPort=127.0.0.1:19090:8765
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+User=10001:10001
+PidsLimit=64
+LogDriver=journald
+# On older Podman this must be application-originated, not conmon startup.
+Notify=true
+HealthCmd=/bin/sh -c 'test -f /etc/alpine-release'
+HealthInterval=15s
+HealthTimeout=3s
+HealthRetries=3
+HealthStartPeriod=30s
+HealthOnFailure=kill
+Tmpfs=/tmp:rw,noexec,nosuid,size=16m
+Volume=public-quadlet-fixture-state:/var/lib/example:U
+Secret=public-quadlet-example,type=mount,uid=10001,gid=10001,mode=0400
+[Service]
+MemoryMax=128M
+CPUQuota=20%
+TasksMax=64
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=90s
+[Install]
+WantedBy=default.target
