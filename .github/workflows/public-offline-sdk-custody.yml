@@ -1,0 +1,85 @@
+name: Public offline SDK dependency custody
+on:
+  pull_request:
+    types: [opened, synchronize]
+    paths:
+      - .github/workflows/public-offline-sdk-custody.yml
+permissions:
+  contents: read
+jobs:
+  custody:
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/public-offline-sdk-custody-20261214'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: SemperSupra/mcp-projection
+          ref: 084893ce81e1efb568d4dae65dc83504402b7905
+          persist-credentials: false
+          path: donor
+      - uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00
+        with:
+          go-version: '1.23.2'
+          cache: false
+      - name: Produce public dependency-only archive
+        working-directory: donor/experiments/mcp-go-sdk-abi
+        env:
+          GOTOOLCHAIN: local
+          GOWORK: off
+          GOFLAGS: -mod=readonly
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 084893ce81e1efb568d4dae65dc83504402b7905
+          out="$RUNNER_TEMP/offline-sdk-custody"
+          mkdir -p "$out"
+          go mod download
+          go mod verify
+          go mod vendor
+          git diff --exit-code -- go.mod go.sum
+          test -s vendor/modules.txt
+          tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner -cf - go.mod go.sum vendor | gzip -n > "$out/public-sdk-v1.2.0-vendor.tgz"
+          printf 'donor=%s\narchitecture=%s\n' "$(git rev-parse HEAD)" "$(uname -m)" > "$out/provenance.txt"
+          go version >> "$out/provenance.txt"
+          sha256sum go.mod go.sum vendor/modules.txt >> "$out/provenance.txt"
+          (cd "$out" && sha256sum public-sdk-v1.2.0-vendor.tgz > VENDOR_SHA256)
+      - name: Independently consume archive with fresh offline caches
+        env:
+          GOTOOLCHAIN: local
+          GOWORK: off
+          GOPROXY: 'off'
+          GOSUMDB: 'off'
+          GOFLAGS: -mod=vendor
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/offline-sdk-custody"
+          (cd "$out" && sha256sum -c VENDOR_SHA256)
+          work="$RUNNER_TEMP/offline-sdk-consumer"
+          mkdir -p "$work"
+          tar -xzf "$out/public-sdk-v1.2.0-vendor.tgz" -C "$work"
+          cp donor/experiments/mcp-go-sdk-abi/fixture.go donor/experiments/mcp-go-sdk-abi/fixture_test.go "$work/"
+          export GOMODCACHE="$RUNNER_TEMP/empty-module-cache"
+          export GOCACHE="$RUNNER_TEMP/empty-go-cache"
+          mkdir -p "$GOMODCACHE" "$GOCACHE"
+          test -z "$(ls -A "$GOMODCACHE")"
+          cd "$work"
+          go test -race -count=1 -v -timeout=90s ./... | tee "$out/offline-race-tests.txt"
+          go vet ./...
+          CGO_ENABLED=0 go test -c -trimpath -buildvcs=false -o "$out/native-sdk.test" .
+          "$out/native-sdk.test" -test.v -test.timeout=90s | tee "$out/native-test.txt"
+          test -z "$(ls -A "$GOMODCACHE")"
+          echo "OFFLINE_VENDOR_CONSUMPTION=PASS" | tee -a "$out/provenance.txt"
+          cd "$out"
+          sha256sum public-sdk-v1.2.0-vendor.tgz provenance.txt VENDOR_SHA256 offline-race-tests.txt native-sdk.test native-test.txt > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: offline-public-sdk-${{ matrix.runner }}
+          path: ${{ runner.temp }}/offline-sdk-custody/
+          retention-days: 7
+          if-no-files-found: error
