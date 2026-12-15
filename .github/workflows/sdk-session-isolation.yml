@@ -1,0 +1,53 @@
+name: Public SDK synthetic session isolation
+on:
+  pull_request:
+    types: [opened, synchronize]
+    paths:
+      - experiments/sdk-session-isolation/**
+      - .github/workflows/sdk-session-isolation.yml
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/public-sdk-session-isolation-20261214'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          path: fixture
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: modelcontextprotocol/go-sdk
+          ref: 028bb33f610e482a2effb03dc6e7cc5584638fc1
+          persist-credentials: false
+          path: sdk
+      - name: Execute native synthetic principal/session isolation controls
+        env:
+          EXPECTED_FIXTURE: ${{ github.event.pull_request.head.sha }}
+          GOTOOLCHAIN: local
+          GOWORK: off
+          GOFLAGS: -mod=readonly
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C fixture rev-parse HEAD)" = "$EXPECTED_FIXTURE"
+          test "$(git -C sdk rev-parse HEAD)" = "028bb33f610e482a2effb03dc6e7cc5584638fc1"
+          go version
+          uname -m
+          cp fixture/experiments/sdk-session-isolation/session_isolation_test.go sdk/mcp/public_synthetic_session_isolation_test.go
+          cd sdk
+          go mod download
+          go mod verify
+          go test -race -count=1 -timeout=90s -v -run '^TestPublicSyntheticPrincipalSessionIsolation$' ./mcp | tee "$RUNNER_TEMP/session-isolation.txt"
+          grep -q '^--- PASS: TestPublicSyntheticPrincipalSessionIsolation ' "$RUNNER_TEMP/session-isolation.txt"
+          grep -q 'CONCURRENT_OWN_SESSIONS=PASS EFFECTS=2' "$RUNNER_TEMP/session-isolation.txt"
+          grep -q 'REPLACEMENT_GRANT_NEW_SESSION_RECOVERY=PASS OLD_SESSION_FAIL_CLOSED=PASS FINAL_EFFECTS_A=1_B=2' "$RUNNER_TEMP/session-isolation.txt"
+          git diff --exit-code -- go.mod go.sum
