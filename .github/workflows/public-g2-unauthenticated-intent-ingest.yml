@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - test/public-g2-unauthenticated-intent-ingest-20261214
+      - fix/c37-ingest-checkout-and-checksum-20261215
     paths:
       - experiments/g2-unauthenticated-intent-ingest/**
       - .github/workflows/public-g2-unauthenticated-intent-ingest.yml
