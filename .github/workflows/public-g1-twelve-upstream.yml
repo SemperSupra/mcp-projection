@@ -1,0 +1,112 @@
+name: Public G1 12-upstream native Tool Belt workcell
+on:
+  pull_request:
+    types: [opened, synchronize]
+    paths:
+      - experiments/g1-twelve-upstream/**
+      - .github/workflows/public-g1-twelve-upstream.yml
+permissions:
+  contents: read
+jobs:
+  g1-native:
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/public-g1-twelve-upstream-20261214'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          path: fixture
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: SemperSupra/agent-dispatch
+          ref: 28e92309c5f41a8a33903ece1a50158e7187994a
+          persist-credentials: false
+          path: donor
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: SemperSupra/agent-dispatch
+          ref: 44906edf33e24a58f8a3487bffa0fb30be0d8604
+          persist-credentials: false
+          path: oracle
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: SemperSupra/mcp-projection
+          ref: 48f313e3b160084399efd894bbf11d9a09a60dab
+          persist-credentials: false
+          path: product
+      - name: Pin reviewed public source and native gateway
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git -C fixture rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git -C donor rev-parse HEAD)" = 28e92309c5f41a8a33903ece1a50158e7187994a
+          test "$(git -C oracle rev-parse HEAD)" = 44906edf33e24a58f8a3487bffa0fb30be0d8604
+          test "$(git -C product rev-parse HEAD)" = 48f313e3b160084399efd894bbf11d9a09a60dab
+          python3 -m py_compile fixture/experiments/g1-twelve-upstream/run.py
+          mkdir -p "$RUNNER_TEMP/toolbelt-g1"
+          docker pull cr.agentgateway.dev/agentgateway@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b
+      - name: Execute 12 actual native MCP upstream processes and three workloads
+        run: |
+          set -euo pipefail
+          timeout 470s python3 fixture/experiments/g1-twelve-upstream/run.py \
+            --donor donor --oracle oracle --product product \
+            --out "$RUNNER_TEMP/toolbelt-g1"
+      - name: Independent product and receipt verification
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/toolbelt-g1"
+          python3 - <<'PY'
+          import csv, hashlib, json, pathlib, xml.etree.ElementTree as ET
+          root = pathlib.Path(".")
+          r = json.loads((root / "receipt.json").read_text())
+          assert r["pass"] and all(c["pass"] for c in r["checks"])
+          assert (r["upstreams"],r["catalog_tools"],r["unique_schema_hashes"],r["saved_fixture_belts"]) == (12,60,60,3)
+          assert (r["reference_oracle_cases"],r["reference_allow"],r["real_native_effects"]) == (3840,14,9)
+          assert r["selection_after_restart"] == {"alpha":"engineering","beta":"operations"}
+          assert r["native_policy"] == "pinned Agentgateway JWT/CEL"
+          assert r["saved_belt_management"] == "external synthetic fixture"
+          assert len(r["captured_cases"]) >= 8 and all(x["zero_forbidden_effects"] for x in r["captured_cases"].values())
+          for belt in ("research","engineering","operations"):
+              summary = json.loads((root / (belt+".json")).read_text())
+              with (root / (belt+".csv")).open() as f:
+                  values = [int(x["value"]) for x in csv.DictReader(f)]
+              assert len(values) == 3 and sum(values) == summary["total"] == r["products"][belt]["total"]
+              img = root / (belt+".svg")
+              assert hashlib.sha256(img.read_bytes()).hexdigest() == r["products"][belt]["svg_sha256"]
+              assert ET.parse(img).getroot().tag == "{http://www.w3.org/2000/svg}svg"
+          assert (root / "index.html").stat().st_size > 1000
+          print("INDEPENDENT_NATIVE_G1_PRODUCTS=PASS")
+          PY
+          if command -v google-chrome >/dev/null; then
+            timeout 30s google-chrome --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --no-first-run --window-size=1440,1000 --screenshot="$PWD/preview.png" "file://$PWD/index.html" >/dev/null 2>&1
+            python3 - <<'PY'
+          import pathlib,struct
+          b=pathlib.Path("preview.png").read_bytes()
+          assert b[:8]==b"\x89PNG\r\n\x1a\n" and struct.unpack(">II",b[16:24])==(1440,1000)
+          print("NATIVE_BROWSER_PREVIEW=PASS")
+          PY
+          else
+            echo "NATIVE_BROWSER_PREVIEW=UNAVAILABLE"
+          fi
+          sha256sum ./*.svg ./*.json ./*.csv ./index.html > SHA256SUMS
+          if test -f preview.png; then sha256sum preview.png >> SHA256SUMS; fi
+          cat SHA256SUMS
+      - name: Independently retire only this job's containers and networks
+        if: always()
+        run: |
+          set -euo pipefail
+          docker rm -f g1-twelve-upstream-native >/dev/null 2>&1 || true
+          docker network rm g1-twelve-upstream-net >/dev/null 2>&1 || true
+          test -z "$(docker ps -aq --filter name=^/g1-twelve-upstream-native$)"
+          test -z "$(docker network ls -q --filter name=^g1-twelve-upstream-net$)"
+          echo "G1_SCOPED_RETIREMENT=PASS"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: toolbelt-g1-twelve-upstreams
+          path: ${{ runner.temp }}/toolbelt-g1/
+          if-no-files-found: warn
+          retention-days: 7
