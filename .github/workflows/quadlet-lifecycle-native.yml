@@ -1,0 +1,52 @@
+name: Public synthetic Quadlet systemd user lifecycle
+on:
+  pull_request:
+    paths:
+      - experiments/quadlet-lifecycle/**
+      - .github/workflows/quadlet-lifecycle-native.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+          - runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - name: Checkout only original public synthetic source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install public Podman if missing
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v podman >/dev/null; then
+            sudo apt-get update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends podman
+          fi
+          podman --version
+      - name: Synthetic Go server unit/negative tests
+        working-directory: experiments/quadlet-lifecycle
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v main.go main_test.go
+          go vet main.go main_test.go
+      - name: Native rootless systemd and scoped-update qualification
+        shell: bash
+        run: bash experiments/quadlet-lifecycle/run.sh
+      - name: Exact source and runner receipt
+        if: always()
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          RUNNER_CLASS: ${{ matrix.runner }}
+        run: |
+          printf 'QUADLET_SYSTEMD_NATIVE_TEST source=%s runner=%s checkout=%s\n' "$SOURCE_SHA" "$RUNNER_CLASS" "$(git rev-parse HEAD)"

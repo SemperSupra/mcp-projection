@@ -1,0 +1,11 @@
+# Original synthetic Quadlet systemd-user lifecycle
+
+Original public-only fixture. Its private approval and consumer worksets remain outside this repository. This repository contains **only original synthetic source**, no protected application code, user data, account credentials, or deployment names.
+
+The fixture builds a minimal static Go server and scratch OCI image. On ephemeral **standard public GitHub Actions** Ubuntu x64/ARM64 runners, it first detects whether the **actual current user** has a systemd user manager and whether `podman auto-update` supports `--filter`. It never uses an unfiltered auto-update invocation or attempts to provision a new host user manager. If native `systemctl --user` is unavailable, the job reports `SYSTEMD_USER_MANAGER_UNAVAILABLE` and fails rather than claiming success.
+
+When a user manager exists, a test-only rootless Quadlet uses `Notify=true` and an application-owned Unix socket `READY=1`; loopback-only port 19091, 128 MiB service memory ceiling, 20% CPU quota, 32 PID limit, no extra capabilities, read-only rootfs and an external named volume. It starts an initial version, builds a second source version, then uses **only scoped** Podman local auto-update if available; otherwise a controlled systemd user-service restart to exercise real container replacement. It independently checks systemd active state, different container IDs, version advance and exact persistent state digest, then removes all test resources.
+
+Passing the source fixture is **not GHOPS production acceptance**, OCI native proof, signed GHCR promotion, registry-policy auto-update, actual Cloudflare/OpenAI tunnel access, or rollback under a failed build. Standard public-hosted Actions are disposable development/test workers, not an always-on server. Tests are bounded to 10 minutes per runner and concurrency two, with no paid/private CI.
+
+Reference: Podman 4.9.3 [auto-update manual](https://docs.podman.io/en/v4.9.3/markdown/podman-auto-update.1.html) documents systemd-dependent `local` and `registry` policies but does not document a `--filter` option. Current Podman manuals document `--filter`, so a GHOPS updater on a **shared** Oracle host must verify its actual Podman capabilities before running a scoped timer. Do not remove the filter to make the timer run.
