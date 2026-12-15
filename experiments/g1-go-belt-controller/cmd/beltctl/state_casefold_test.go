@@ -20,6 +20,9 @@ func TestRejectCaseVariantJSONFieldsAndSemanticDuplicates(t *testing.T) {
   {"single_top_alias",`"generation":1`,`"Generation":1`,"NONCANONICAL_STATE_KEY"},
   {"single_selected_alias",`"selected":"research"`,`"Selected":"research"`,"NONCANONICAL_STATE_KEY"},
   {"single_nested_revoked_alias",`"revoked":false`,`"Revoked":false`,"NONCANONICAL_STATE_KEY"},
+  {"single_schema_long_s_alias",`"schema":"g1-go-belt-controller/v1"`,`"ſchema":"g1-go-belt-controller/v1"`,"NONCANONICAL_STATE_KEY"},
+  {"single_selected_long_s_alias",`"selected":"research"`,`"ſelected":"operations"`,"NONCANONICAL_STATE_KEY"},
+  {"nested_selected_long_s_semantic_duplicate",`"selected":"research"`,`"selected":"research","ſelected":"operations"`,"NONCANONICAL_STATE_KEY"},
  }
  for _,tc:=range cases {
   t.Run(tc.name,func(t *testing.T){
