@@ -1,0 +1,77 @@
+name: Public repository observer product
+on:
+  pull_request:
+    types: [opened, synchronize]
+    paths:
+      - experiments/public-repository-observer/**
+      - .github/workflows/public-repository-observer.yml
+permissions:
+  contents: read
+jobs:
+  product:
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/public-repository-observer-product-20261214'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00
+        with:
+          go-version: '1.23.2'
+          cache: false
+      - name: Build and archive native image before runtime authentication
+        working-directory: experiments/public-repository-observer
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          RUNNER_CLASS: ${{ matrix.runner }}
+        shell: bash
+        run: bash produce.sh build
+      - name: Execute native public workload with job-scoped read-only token
+        working-directory: experiments/public-repository-observer
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          RUNNER_CLASS: ${{ matrix.runner }}
+          PUBLIC_JOB_TOKEN: ${{ github.token }}
+        shell: bash
+        run: bash produce.sh run
+      - name: Verify retirement before artifact upload
+        id: retire
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          podman rm -f public-repository-observer >/dev/null 2>&1 || true
+          podman image rm localhost/public-repository-observer:0.1 >/dev/null 2>&1 || true
+          podman secret rm public_observer_api >/dev/null 2>&1 || true
+          if test -e "$RUNNER_TEMP/public-observer-runtime-token"; then
+            rm -f -- "$RUNNER_TEMP/public-observer-runtime-token"
+            echo "FINAL_RETIREMENT=FAIL interrupted credential custody"
+            exit 1
+          fi
+          containers="$(podman ps -a --format '{{.Names}}')"
+          images="$(podman images --format '{{.Repository}}:{{.Tag}}')"
+          secrets="$(podman secret ls --format '{{.Name}}')"
+          if grep -Fxq public-repository-observer <<< "$containers" || grep -Fxq localhost/public-repository-observer:0.1 <<< "$images" || grep -Fxq public_observer_api <<< "$secrets"; then
+            echo "FINAL_RETIREMENT=FAIL"
+            exit 1
+          fi
+          echo "FINAL_RETIREMENT=PASS"
+          if test -f "$RUNNER_TEMP/public-observer-artifacts-safe"; then
+            echo 'safe=true' >> "$GITHUB_OUTPUT"
+          else
+            echo "Artifact upload withheld: missing explicit credential audit receipt"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && steps.retire.outcome == 'success' && steps.retire.outputs.safe == 'true'
+        with:
+          name: public-observer-product-${{ matrix.runner }}
+          path: ${{ runner.temp }}/public-observer-product/
+          if-no-files-found: warn
+          retention-days: 7
