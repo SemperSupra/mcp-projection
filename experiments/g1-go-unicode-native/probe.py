@@ -101,7 +101,7 @@ def main():
                     outcome=run(binary,state,cmd,**(
                         {"principal":"alpha","tool":"operations.read"} if cmd=="allow" else {}))
                     check(label+"_"+cmd+"_structured_noncanonical_denial",
-                          outcome["exit"]==2 and outcome["stderr_empty"] and
+                          outcome["exit"]==3 and outcome["stderr_empty"] and
                           outcome["stdout"].get("status")=="DENY" and
                           outcome["stdout"].get("error_code")=="NONCANONICAL_STATE_KEY" and
                           "state" not in outcome["stdout"] and
