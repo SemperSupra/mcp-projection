@@ -1,0 +1,67 @@
+name: Public native Quadlet network generator readback
+on:
+  pull_request:
+    paths:
+      - 'experiments/quadlet-network-probe/**'
+      - '.github/workflows/quadlet-network-probe.yml'
+permissions:
+  contents: read
+jobs:
+  native-generator:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+          - runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - name: Fetch exact public source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Pinned Go toolchain
+        uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00
+        with:
+          go-version: '1.23.2'
+          cache: false
+      - name: Build original fixture and run native positive/negative code tests
+        shell: bash
+        working-directory: experiments/quadlet-network-probe
+        env:
+          GOTOOLCHAIN: local
+          GOPROXY: 'off'
+          GOSUMDB: 'off'
+          EXACT_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXACT_HEAD"
+          echo "exact_head=$EXACT_HEAD native_arch=$(uname -m)"
+          go version
+          go test -race -count=1 -v -timeout=40s ./...
+          go vet ./...
+          go build -trimpath -o "$RUNNER_TEMP/public-quadlet-network-probe" .
+          sha256sum "$RUNNER_TEMP/public-quadlet-network-probe"
+      - name: Actual native Podman generator ONLY user dryrun
+        shell: bash
+        env:
+          EXACT_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          umask 077
+          "$RUNNER_TEMP/public-quadlet-network-probe" -out "$RUNNER_TEMP/quadlet-network-readback" -sha "$EXACT_HEAD"
+          printf 'source=%s\nrunner=%s\ngo=%s\n' "$EXACT_HEAD" "$(uname -m)" "$(go version)" > "$RUNNER_TEMP/quadlet-network-readback/native-receipt.txt"
+          echo 'NATIVE_GENERATOR_READBACK_ONLY; no podman run/build/pull, no systemctl, no bound ports'
+      - name: Preserve generated public fixtures, logs and reports
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: quadlet-network-generator-${{ matrix.runner }}
+          path: |
+            ${{ runner.temp }}/quadlet-network-readback/
+            ${{ runner.temp }}/public-quadlet-network-probe
+          if-no-files-found: warn
+          retention-days: 7
