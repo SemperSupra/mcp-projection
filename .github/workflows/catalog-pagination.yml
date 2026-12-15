@@ -1,0 +1,41 @@
+name: Tool Belt R39 bounded stdio pagination screen
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - experiments/catalog-pagination/**
+      - .github/workflows/catalog-pagination.yml
+permissions:
+  contents: read
+jobs:
+  qualify:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Run bounded stdio protocol fixture and repeat
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          mkdir -p evidence
+          git rev-parse HEAD > evidence/source.txt
+          sha256sum experiments/catalog-pagination/screen.py .github/workflows/catalog-pagination.yml >> evidence/source.txt
+          python3 --version > evidence/runtime.txt
+          python3 experiments/catalog-pagination/screen.py --out evidence/result.json
+          python3 experiments/catalog-pagination/screen.py --out evidence/repeat.json
+          cmp evidence/result.json evidence/repeat.json
+          sha256sum evidence/result.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: r39-pagination-${{ matrix.runner }}
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: warn

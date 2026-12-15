@@ -1,0 +1,60 @@
+name: Tool Belt R45 native bounded catalog recovery
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - experiments/native-sdk-catalog-recovery/**
+      - .github/workflows/native-sdk-catalog-recovery.yml
+permissions:
+  contents: read
+jobs:
+  qualify:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: modelcontextprotocol/go-sdk
+          ref: 028bb33f610e482a2effb03dc6e7cc5584638fc1
+          path: sdk-donor
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: '1.25.5'
+          cache: false
+      - name: Pinned native bounded catalog recovery screen
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          export GOTOOLCHAIN=local
+          test "$(git -C sdk-donor rev-parse HEAD)" = 028bb33f610e482a2effb03dc6e7cc5584638fc1
+          test "$(git hash-object sdk-donor/mcp/cache.go)" = 53933ed32e3a48f321c23dee485c9e511ef0182c
+          test "$(git hash-object sdk-donor/mcp/client.go)" = 7ca1259dd56de2705b41e58612e2ca50eb0eb74d
+          test "$(git hash-object sdk-donor/mcp/server.go)" = 5d50b54f2764318c917cc37e24e047c7c37abeb1
+          mkdir -p evidence sdk-donor/r45screen
+          git rev-parse HEAD > evidence/source.txt
+          git -C sdk-donor rev-parse HEAD >> evidence/source.txt
+          sha256sum experiments/native-sdk-catalog-recovery/* .github/workflows/native-sdk-catalog-recovery.yml sdk-donor/go.mod sdk-donor/go.sum >> evidence/source.txt
+          go version > evidence/runtime.txt
+          cp experiments/native-sdk-catalog-recovery/main.go sdk-donor/r45screen/main.go
+          (cd sdk-donor && go build -mod=readonly -o "$RUNNER_TEMP/r45screen" ./r45screen && go mod verify)
+          "$RUNNER_TEMP/r45screen" evidence/result.json
+          python3 experiments/native-sdk-catalog-recovery/verify.py evidence/result.json
+          "$RUNNER_TEMP/r45screen" evidence/repeat.json
+          cmp evidence/result.json evidence/repeat.json
+          sha256sum evidence/result.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: r45-native-catalog-recovery-${{ matrix.runner }}
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: warn

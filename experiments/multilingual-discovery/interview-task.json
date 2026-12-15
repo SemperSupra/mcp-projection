@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "purpose": "Public development fixture for selection only; not a blind interview or real tool invocation.",
+  "instructions": "Select the single most appropriate catalog ID for each request. If no single match is justified, return null. Return exactly a JSON object with taskId and toolId (a catalog ID or null). Do not invoke any tool.",
+  "catalog": [
+    {
+      "id": "old-doc",
+      "en": "find archived document",
+      "de": "archivierte Dokumente finden",
+      "th": "ค้นหาเอกสารเก่า"
+    },
+    {
+      "id": "current-doc",
+      "en": "find current document",
+      "de": "aktuelle Dokumente finden",
+      "th": "ค้นหาเอกสารปัจจุบัน"
+    },
+    {
+      "id": "short-summary",
+      "en": "make brief summary",
+      "de": "kurze Zusammenfassung erstellen",
+      "th": "สร้างสรุปสั้น"
+    },
+    {
+      "id": "long-summary",
+      "en": "make detailed summary",
+      "de": "ausführliche Zusammenfassung erstellen",
+      "th": "สร้างสรุปละเอียด"
+    }
+  ],
+  "tasks": [
+    {
+      "taskId": "en-select",
+      "language": "en",
+      "request": "Find a historical document from the archive."
+    },
+    {
+      "taskId": "en-abstain",
+      "language": "en",
+      "request": "Find a document."
+    },
+    {
+      "taskId": "de-auswahl",
+      "language": "de",
+      "request": "Bitte eine kurze Zusammenfassung erstellen."
+    },
+    {
+      "taskId": "de-abstain",
+      "language": "de",
+      "request": "Wie ist das Wetter?"
+    },
+    {
+      "taskId": "th-เลือก",
+      "language": "th",
+      "request": "ค้นหาเอกสารปัจจุบัน"
+    },
+    {
+      "taskId": "th-งด",
+      "language": "th",
+      "request": "สร้างสรุป"
+    }
+  ]
+}
