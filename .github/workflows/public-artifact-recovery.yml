@@ -1,0 +1,130 @@
+name: Public artifact interrupted handoff recovery
+on:
+  pull_request:
+    types: [opened, synchronize]
+    paths:
+      - experiments/public-artifact-recovery/**
+      - .github/workflows/public-artifact-recovery.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  stage:
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/public-artifact-recovery-20261214'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      checkpoint_sha: ${{ steps.stage.outputs.checkpoint_sha }}
+      artifact_id: ${{ steps.publish.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Fetch immutable public source evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/recovery-sources"
+          cd "$RUNNER_TEMP/recovery-sources"
+          for pair in amd64:16733780639 arm64:16732497674; do
+            arch="${pair%:*}"; id="${pair#*:}"
+            api="https://api.github.com/repos/SemperSupra/mcp-projection/actions/artifacts/$id"
+            curl -fsS --max-time 30 -H "Authorization: Bearer $GH_TOKEN" "$api" -o "$arch.meta.json"
+            curl -fsSL --max-time 60 -H "Authorization: Bearer $GH_TOKEN" "$api/zip" -o "$arch.zip"
+          done
+      - name: Stage actual comparison and interrupt worker before commit
+        id: stage
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          python3 experiments/public-artifact-recovery/recover.py stage "$RUNNER_TEMP/recovery-sources" "$RUNNER_TEMP/recovery-checkpoint"
+          sha="$(sha256sum "$RUNNER_TEMP/recovery-checkpoint/manifest.json" | cut -d' ' -f1)"
+          echo "checkpoint_sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        id: publish
+        with:
+          name: interrupted-public-checkpoint
+          path: ${{ runner.temp }}/recovery-checkpoint/
+          if-no-files-found: error
+          retention-days: 7
+  recover:
+    needs: stage
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/public-artifact-recovery-20261214'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Recover immutable checkpoint on independent native runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.stage.outputs.artifact_id }}
+          CHECKPOINT_SHA: ${{ needs.stage.outputs.checkpoint_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]
+          [[ "$CHECKPOINT_SHA" =~ ^[0-9a-f]{64}$ ]]
+          mkdir -p "$RUNNER_TEMP/checkpoint-transfer"
+          cd "$RUNNER_TEMP/checkpoint-transfer"
+          api="https://api.github.com/repos/SemperSupra/mcp-projection/actions/artifacts/$ARTIFACT_ID"
+          curl -fsS --max-time 30 -H "Authorization: Bearer $GH_TOKEN" "$api" -o meta.json
+          curl -fsSL --max-time 60 -H "Authorization: Bearer $GH_TOKEN" "$api/zip" -o checkpoint.zip
+          unset GH_TOKEN
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,stat,zipfile
+          root=pathlib.Path('.')
+          meta=json.loads((root/'meta.json').read_text())
+          assert meta['id']==int(os.environ['ARTIFACT_ID']) and meta['workflow_run']['id']==int(os.environ['GITHUB_RUN_ID'])
+          assert meta['name']=='interrupted-public-checkpoint' and not meta['expired']
+          assert meta['digest']=='sha256:'+hashlib.sha256((root/'checkpoint.zip').read_bytes()).hexdigest()
+          allowed={'inputs.json','report.pending.json','manifest.json'}
+          out=pathlib.Path(os.environ['RUNNER_TEMP'],'recovery-checkpoint')
+          out.mkdir()
+          with zipfile.ZipFile(root/'checkpoint.zip') as z:
+              entries=z.infolist()
+              assert len(entries)==3 and {i.filename for i in entries}==allowed
+              assert sum(i.file_size for i in entries)<1024*1024
+              for i in entries:
+                  assert not i.is_dir() and not stat.S_ISLNK(i.external_attr>>16)
+                  (out/i.filename).write_bytes(z.read(i))
+          assert hashlib.sha256((out/'manifest.json').read_bytes()).hexdigest()==os.environ['CHECKPOINT_SHA']
+          print('INDEPENDENT_CHECKPOINT_TRANSFER=PASS')
+          PY
+      - name: Resume computation and qualify local duplicate protection
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          CHECKPOINT_SHA: ${{ needs.stage.outputs.checkpoint_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          out="$RUNNER_TEMP/recovery-product"
+          python3 experiments/public-artifact-recovery/recover.py recover "$RUNNER_TEMP/recovery-checkpoint" "$out" "$CHECKPOINT_SHA"
+          if command -v google-chrome >/dev/null; then
+            timeout 30s google-chrome --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --no-first-run --window-size=1280,900 --screenshot="$out/preview.png" "file://$out/index.html" >/dev/null 2>&1
+            test -s "$out/preview.png"
+            echo 'BROWSER_SCREENSHOT=PASS'
+          else
+            echo 'BROWSER_SCREENSHOT=UNAVAILABLE'
+          fi
+          cd "$out"
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | LC_ALL=C sort | xargs -r sha256sum > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          sha256sum report.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: recovered-public-product-${{ matrix.runner }}
+          path: ${{ runner.temp }}/recovery-product/
+          if-no-files-found: error
+          retention-days: 7
