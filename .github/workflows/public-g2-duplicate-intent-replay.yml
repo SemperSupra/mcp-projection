@@ -57,7 +57,7 @@ jobs:
         run: |
           set -euo pipefail
           test -f out/receipt.json
-          sha256sum out/receipt.json > out/SHA256SUMS
+          (cd out && sha256sum receipt.json > SHA256SUMS)
           python3 experiments/g2-duplicate-intent-replay/verify.py
           (cd out && sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
