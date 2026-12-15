@@ -1,0 +1,168 @@
+name: Public failed job checkpoint recovery
+on:
+  pull_request:
+    types: [opened, synchronize]
+    paths:
+      - .github/workflows/public-failed-job-recovery.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  stage:
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/public-failed-job-recovery-20261214'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Recover known public checkpoint and validate exact bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/failed-stage-source" "$RUNNER_TEMP/failed-stage-checkpoint"
+          cd "$RUNNER_TEMP/failed-stage-source"
+          api="https://api.github.com/repos/SemperSupra/mcp-projection/actions/artifacts/16734585149"
+          curl -fsS --max-time 30 -H "Authorization: Bearer $GH_TOKEN" "$api" -o meta.json
+          curl -fsSL --max-time 60 -H "Authorization: Bearer $GH_TOKEN" "$api/zip" -o checkpoint.zip
+          unset GH_TOKEN
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,stat,zipfile
+          root=pathlib.Path('.')
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          meta=json.loads((root/'meta.json').read_text())
+          assert meta['id']==16734585149 and not meta['expired']
+          assert meta['workflow_run']['id']==49251526519
+          assert meta['workflow_run']['head_sha']=='fb14dc9f1e62fd79ce9285d9264ff001abb5fa9c'
+          assert meta['digest']=='sha256:16ab45ae832ca47fbb70b752a2d79512ef3936876633151038c83a4d55fc3f27'
+          assert sha((root/'checkpoint.zip').read_bytes())==meta['digest'][7:]
+          allowed={'inputs.json','manifest.json','report.pending.json'}
+          out=pathlib.Path(os.environ['RUNNER_TEMP'],'failed-stage-checkpoint')
+          with zipfile.ZipFile(root/'checkpoint.zip') as z:
+              entries=z.infolist()
+              assert len(entries)==3 and {i.filename for i in entries}==allowed
+              assert sum(i.file_size for i in entries)<1024*1024
+              for i in entries:
+                  assert not i.is_dir() and not stat.S_ISLNK(i.external_attr>>16)
+                  (out/i.filename).write_bytes(z.read(i))
+          raw=(out/'manifest.json').read_bytes()
+          assert sha(raw)=='ccaebaa2db6a12ceffbf0359623d5f8b7e5c1454ff2e4567e7a2f83997b54314'
+          m=json.loads(raw)
+          assert m['phase']=='staged_uncommitted' and set(m['files'])==allowed-{'manifest.json'}
+          assert all(sha((out/n).read_bytes())==h for n,h in m['files'].items())
+          print('ORIGINAL_PUBLIC_CHECKPOINT=PASS')
+          PY
+      - name: Publish durable checkpoint before failing
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: failed-stage-checkpoint-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/failed-stage-checkpoint/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Deliberate failure after durable upload
+        run: |
+          echo 'EXPECTED_CONTROLLED_JOB_FAILURE_AFTER_CHECKPOINT'
+          exit 42
+  recover:
+    needs: stage
+    if: always() && !cancelled() && needs.stage.result == 'failure' && github.repository == 'SemperSupra/mcp-projection' && github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/public-failed-job-recovery-20261214'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: fb14dc9f1e62fd79ce9285d9264ff001abb5fa9c
+          persist-credentials: false
+          path: donor
+      - name: Verify native failed-job evidence and locate durable checkpoint
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/failed-stage-transfer" "$RUNNER_TEMP/recovered-checkpoint"
+          cd "$RUNNER_TEMP/failed-stage-transfer"
+          api="https://api.github.com/repos/SemperSupra/mcp-projection/actions"
+          curl -fsS --max-time 30 -H "Authorization: Bearer $GH_TOKEN" "$api/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" -o jobs.json
+          curl -fsS --max-time 30 -H "Authorization: Bearer $GH_TOKEN" "$api/runs/$GITHUB_RUN_ID/artifacts?per_page=100" -o artifacts.json
+          python3 - <<'PY'
+          import json,os,pathlib
+          root=pathlib.Path('.')
+          stages=[j for j in json.loads((root/'jobs.json').read_text())['jobs'] if j['name']=='stage']
+          assert len(stages)==1
+          stage=stages[0]
+          assert stage['run_id']==int(os.environ['GITHUB_RUN_ID'])
+          assert stage['status']=='completed' and stage['conclusion']=='failure'
+          steps={s['name']:s['conclusion'] for s in stage['steps']}
+          assert steps['Recover known public checkpoint and validate exact bytes']=='success'
+          assert steps['Publish durable checkpoint before failing']=='success'
+          assert steps['Deliberate failure after durable upload']=='failure'
+          matches=[a for a in json.loads((root/'artifacts.json').read_text())['artifacts'] if a['name']=='failed-stage-checkpoint-'+os.environ['GITHUB_RUN_ATTEMPT']]
+          assert len(matches)==1
+          a=matches[0]
+          assert not a['expired'] and a['workflow_run']['id']==int(os.environ['GITHUB_RUN_ID'])
+          assert a['workflow_run']['head_sha']==os.environ['EXPECTED_HEAD']
+          (root/'artifact-id').write_text(str(a['id']))
+          (root/'failure-binding.json').write_text(json.dumps({'run_id':stage['run_id'],'run_attempt':int(os.environ['GITHUB_RUN_ATTEMPT']),'stage_job_id':stage['id'],'stage_conclusion':stage['conclusion'],'checkpoint_artifact_id':a['id'],'checkpoint_archive_digest':a['digest'],'checkpoint_upload_before_failure':True,'failed_job_outputs_used':False},sort_keys=True,indent=2)+'\n')
+          print('NATIVE_FAILED_STAGE_AND_DURABLE_UPLOAD=PASS')
+          PY
+          id="$(cat artifact-id)"
+          [[ "$id" =~ ^[0-9]+$ ]]
+          curl -fsSL --max-time 60 -H "Authorization: Bearer $GH_TOKEN" "$api/artifacts/$id/zip" -o checkpoint.zip
+          unset GH_TOKEN
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,stat,zipfile
+          root=pathlib.Path('.')
+          binding=json.loads((root/'failure-binding.json').read_text())
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          assert binding['checkpoint_archive_digest']=='sha256:'+sha((root/'checkpoint.zip').read_bytes())
+          out=pathlib.Path(os.environ['RUNNER_TEMP'],'recovered-checkpoint')
+          allowed={'inputs.json','report.pending.json','manifest.json'}
+          with zipfile.ZipFile(root/'checkpoint.zip') as z:
+              entries=z.infolist()
+              assert len(entries)==3 and {i.filename for i in entries}==allowed
+              assert sum(i.file_size for i in entries)<1024*1024
+              for i in entries:
+                  assert not i.is_dir() and not stat.S_ISLNK(i.external_attr>>16)
+                  (out/i.filename).write_bytes(z.read(i))
+          assert sha((out/'manifest.json').read_bytes())=='ccaebaa2db6a12ceffbf0359623d5f8b7e5c1454ff2e4567e7a2f83997b54314'
+          print('FAILED_JOB_CHECKPOINT_TRANSFER=PASS')
+          PY
+      - name: Execute previously qualified recovery on fresh native runner
+        run: |
+          set -euo pipefail
+          test "$(git -C donor rev-parse HEAD)" = fb14dc9f1e62fd79ce9285d9264ff001abb5fa9c
+          out="$RUNNER_TEMP/failed-job-recovered-product"
+          python3 donor/experiments/public-artifact-recovery/recover.py recover "$RUNNER_TEMP/recovered-checkpoint" "$out" ccaebaa2db6a12ceffbf0359623d5f8b7e5c1454ff2e4567e7a2f83997b54314
+          cp "$RUNNER_TEMP/failed-stage-transfer/failure-binding.json" "$out/failure-binding.json"
+          python3 - <<'PY'
+          import json,pathlib,os,hashlib
+          out=pathlib.Path(os.environ['RUNNER_TEMP'],'failed-job-recovered-product')
+          report=(out/'report.json').read_bytes()
+          assert hashlib.sha256(report).hexdigest()=='11043ca5f273c7e944cb1e8ff82abcc3b80cda2b43514f6f52a22c252bc8d333'
+          binding=json.loads((out/'failure-binding.json').read_text())
+          assert binding['stage_conclusion']=='failure' and binding['checkpoint_upload_before_failure']
+          page=(out/'index.html').read_text()
+          page=page.replace('<h2>Recovery qualification</h2>','<h2>Failed upstream job recovery</h2><p>Upstream GHA job deliberately failed after checkpoint upload. A fresh native job verified provider failure and artifact identity without depending on failed-job outputs, and recovered the identical report. This does not demonstrate recovery before a durable checkpoint exists.</p><h2>Recovery qualification</h2>')
+          (out/'index.html').write_text(page)
+          print('FAILED_UPSTREAM_JOB_NATIVE_RECOVERY=PASS')
+          PY
+          if command -v google-chrome >/dev/null; then
+            timeout 30s google-chrome --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --no-first-run --window-size=1280,1000 --screenshot="$out/preview.png" "file://$out/index.html" >/dev/null 2>&1
+            test -s "$out/preview.png"
+            echo BROWSER_SCREENSHOT=PASS
+          else
+            echo BROWSER_SCREENSHOT=UNAVAILABLE
+          fi
+          cd "$out"
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | LC_ALL=C sort | xargs -r sha256sum > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: failed-job-recovered-product-${{ matrix.runner }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/failed-job-recovered-product/
+          if-no-files-found: error
+          retention-days: 7
