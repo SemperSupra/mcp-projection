@@ -1,0 +1,63 @@
+name: Public composition artifact production
+on:
+  pull_request:
+    types: [opened, synchronize]
+    paths:
+      - .github/workflows/composition-artifacts.yml
+permissions:
+  contents: read
+jobs:
+  package:
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/public-composition-artifacts-20261214'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          path: fixture
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: modelcontextprotocol/go-sdk
+          ref: 028bb33f610e482a2effb03dc6e7cc5584638fc1
+          persist-credentials: false
+          path: sdk
+      - name: Build and execute portable qualification package
+        env:
+          GOTOOLCHAIN: local
+          GOWORK: off
+          GOFLAGS: -mod=readonly
+          CGO_ENABLED: '0'
+          EXPECTED_FIXTURE: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git -C fixture rev-parse HEAD)" = "$EXPECTED_FIXTURE"
+          test "$(git -C sdk rev-parse HEAD)" = 028bb33f610e482a2effb03dc6e7cc5584638fc1
+          mkdir -p "$RUNNER_TEMP/package"
+          out="$RUNNER_TEMP/package"
+          cp fixture/experiments/sdk-client-composition/composition_test.go sdk/auth/public_synthetic_composition_test.go
+          cd sdk
+          go mod download
+          go mod verify
+          go test -c -trimpath -buildvcs=false -o "$out/composition.test" ./auth
+          go test -c -trimpath -buildvcs=false -o "$RUNNER_TEMP/rebuild.test" ./auth
+          cmp "$out/composition.test" "$RUNNER_TEMP/rebuild.test"
+          cd "$out"
+          ./composition.test -test.run '^TestPublicSyntheticMCPComposition$' -test.v -test.timeout=90s | tee result.txt
+          grep -q '^--- PASS: TestPublicSyntheticMCPComposition ' result.txt
+          grep -q 'ACTUAL_LOOPBACK_CALLBACK=PASS WRONG_AND_DUPLICATE_STATE=PASS CALLBACK_REPLAY_DENIED=PASS MCP_401_AUTH_INITIALIZE_LIST_CALL=PASS UNAUNTHENTICATED_DENIAL=PASS' result.txt
+          printf 'fixture=%s\nupstream=%s\narchitecture=%s\n' "$EXPECTED_FIXTURE" 028bb33f610e482a2effb03dc6e7cc5584638fc1 "$(uname -m)" > provenance.txt
+          go version >> provenance.txt
+          sha256sum composition.test result.txt provenance.txt > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: composition-package-${{ matrix.runner }}
+          path: ${{ runner.temp }}/package/
+          if-no-files-found: error
+          retention-days: 7
