@@ -1,0 +1,4 @@
+FROM scratch
+COPY bin/fixture /fixture
+USER 10001:10001
+ENTRYPOINT ["/fixture"]

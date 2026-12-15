@@ -1,0 +1,52 @@
+name: Public scratch rootless replacement and external-volume survival
+on:
+  pull_request:
+    paths:
+      - experiments/scratch-replace/**
+      - .github/workflows/scratch-replace.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  replace:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+          - runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - name: Checkout only original public synthetic source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install Podman from public distro package only if needed
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v podman >/dev/null; then
+            sudo apt-get update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends podman
+          fi
+          podman --version
+      - name: Compile synthetic Go unit tests
+        working-directory: experiments/scratch-replace
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v ./main.go ./main_test.go
+          go vet ./main.go ./main_test.go
+      - name: Verify container replacement using rootless Podman
+        shell: bash
+        run: bash experiments/scratch-replace/run.sh
+      - name: Emit exact public runner receipt
+        if: always()
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          RUNNER_CLASS: ${{ matrix.runner }}
+        run: |
+          echo "source_sha=$SOURCE_SHA runner=$RUNNER_CLASS checked_out=$(git rev-parse HEAD)"
