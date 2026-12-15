@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - test/public-g2-duplicate-intent-replay-20261214
+      - fix/c38-replay-checksum-path-20261215
     paths:
       - experiments/g2-duplicate-intent-replay/**
       - .github/workflows/public-g2-duplicate-intent-replay.yml
