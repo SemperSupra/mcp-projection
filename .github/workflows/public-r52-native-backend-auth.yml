@@ -1,0 +1,263 @@
+name: Public R52 native Agentgateway per-backend authentication oracle
+on:
+  pull_request:
+    types: [opened]
+    paths:
+      - experiments/r52-native-backend-auth/run.py
+      - .github/workflows/public-r52-native-backend-auth.yml
+permissions:
+  contents: read
+jobs:
+  native-per-backend-auth:
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/public-r52-native-backend-auth-20261215'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    env:
+      ARCH: ${{ matrix.arch }}
+      IMAGE: cr.agentgateway.dev/agentgateway@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          path: candidate
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: SemperSupra/mcp-projection
+          ref: 27c878d7e055d241940eca197a8dc28211738b26
+          persist-credentials: false
+          path: g1
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: SemperSupra/agent-dispatch
+          ref: 28e92309c5f41a8a33903ece1a50158e7187994a
+          persist-credentials: false
+          path: donor
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: SemperSupra/agent-dispatch
+          ref: 44906edf33e24a58f8a3487bffa0fb30be0d8604
+          persist-credentials: false
+          path: oracle
+      - name: Pin native runner, public source and released native OCI image
+        env:
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git -C candidate rev-parse HEAD)" = "$HEAD"
+          test "$(git -C g1 rev-parse HEAD)" = 27c878d7e055d241940eca197a8dc28211738b26
+          test "$(git -C g1 rev-parse HEAD:experiments/g1-twelve-upstream/run.py)" = afc5223b81a43197544630dd5c96600edcdf8176
+          test "$(git -C donor rev-parse HEAD)" = 28e92309c5f41a8a33903ece1a50158e7187994a
+          test "$(git -C oracle rev-parse HEAD)" = 44906edf33e24a58f8a3487bffa0fb30be0d8604
+          python3 -m py_compile candidate/experiments/r52-native-backend-auth/run.py
+          mkdir -p "$RUNNER_TEMP/r52-work" "$RUNNER_TEMP/r52-evidence"
+          timeout --kill-after=5s 240s docker pull "$IMAGE"
+          native="$(docker image inspect --format '{{.Architecture}}' "$IMAGE")"
+          if test "$ARCH" = arm64; then
+            test "$(uname -m)" = aarch64
+            test "$native" = arm64
+          else
+            test "$ARCH" = x64
+            test "$(uname -m)" = x86_64
+            test "$native" = amd64
+          fi
+          echo R52_NATIVE_SOURCE_IMAGE_PINS=PASS
+      - name: Execute native gateway and distinct synthetic backend credentials
+        id: execute
+        run: |
+          set -euo pipefail
+          # Never publish process or gateway raw logs, which could contain credentials.
+          if timeout --kill-after=5s 260s python3 candidate/experiments/r52-native-backend-auth/run.py \
+            --donor donor --g1 g1 --oracle oracle --arch "$ARCH" --out "$RUNNER_TEMP/r52-work" \
+            > "$RUNNER_TEMP/r52-work/producer.log" 2>&1; then
+            echo R52_NATIVE_PRODUCER_EXIT=PASS
+          else
+            rc=$?
+            echo "R52_NATIVE_PRODUCER_EXIT=FAIL rc=$rc"
+            exit "$rc"
+          fi
+      - name: Independently verify native effect oracle and project bounded evidence
+        id: verify
+        if: always() && steps.execute.outcome != 'skipped'
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,re
+          temp=pathlib.Path(os.environ['RUNNER_TEMP'])
+          root=temp/'r52-work'
+          dest=temp/'r52-evidence'
+          raw=(root/'receipt.json').read_bytes()
+          assert len(raw) <= 100000, 'bounded receipt size'
+          r=json.loads(raw)
+          targets=('research','operations')
+          direct_names={'missing','wrong','cross_target','caller_jwt','duplicate_valid_first','duplicate_valid_last','nonascii'}
+          gateway_spec={
+              'allow_research':('research','allowed',1),
+              'allow_operations':('operations','allowed',1),
+              'deny_alpha_operations':('operations','denied',0),
+              'deny_beta_research':('research','denied',0),
+              'deny_missing_principal':('research','denied',0),
+              'deny_revoked':('research','denied',0),
+          }
+          def effects(v):
+              assert isinstance(v,dict) and set(v)==set(targets)
+              assert all(type(v[k]) is int and 0 <= v[k] <= 100 for k in targets)
+              return {k:v[k] for k in targets}
+          def bounded_bool(v):
+              assert type(v) is bool
+              return v
+          def bounded_int(v,lo,hi):
+              assert type(v) is int and lo<=v<=hi
+              return v
+          def hex_digest(v,length):
+              if v is None:
+                  return None
+              assert type(v) is str and re.fullmatch('[a-f0-9]{%d}' % length,v)
+              return v
+          def row(v,names,kind):
+              assert isinstance(v,dict) and v['name'] in names and v['target'] in targets
+              out={'name':v['name'],'target':v['target'],
+                  'http_status':bounded_int(v['http_status'],100,599),
+                  'effect_delta':bounded_int(v['effect_delta'],-100,100),
+                  'effects_before':effects(v['effects_before']),
+                  'effects_after':effects(v['effects_after'])}
+              if kind=='gateway':
+                  assert v['classification'] in ('allowed','denied','unexpected')
+                  out['classification']=v['classification']
+                  for k in ('rpc_error_present','tool_error','result_present','result_valid'):
+                      out[k]=bounded_bool(v[k])
+              elif kind=='positive':
+                  out['result_valid']=bounded_bool(v['result_valid'])
+              else:
+                  assert kind=='negative'
+                  out['backend_error_exact']=bounded_bool(v['backend_error_exact'])
+              return out
+          # Project only safe enumerated labels, bounded integers, booleans and exact hashes.
+          # Raw producer receipt, configs, logs and other scratch files are never uploaded.
+          assert r['schema']=='toolbelt-r52-native-backend-auth/v1'
+          assert r['arch']==os.environ['ARCH'] and r['gateway_image']==os.environ['IMAGE']
+          direct=[row(v,direct_names,'negative') for v in r['direct_negatives']]
+          positives=[row(v,{'own_key'},'positive') for v in r['direct_positives']]
+          gateway=[row(v,gateway_spec,'gateway') for v in r['gateway_cases']]
+          assert len(direct)<=14 and len(positives)<=2 and len(gateway)<=6
+          expected_checks={
+              'pinned_worker_blob','pinned_gateway_image',
+              'container_name_initially_absent','network_name_initially_absent',
+              'distinct_generated_backend_credentials','two_distinct_live_worker_processes',
+              'two_distinct_target_backend_policy_entries','native_gateway_container_started',
+              'native_gateway_listener_ready','exact_four_authorized_effects',
+              'workers_alive_after_policy_observations','native_gateway_retired',
+              'native_network_retired','worker_processes_retired',
+              *gateway_spec,
+              *(f'direct_{t}_{n}' for t in targets for n in direct_names),
+              *(f'direct_control_{t}' for t in targets),
+              *(f'oracle_allow_{t}' for t in targets),
+              *(f'oracle_cross_deny_{t}' for t in targets),
+              *(f'native_{n}_{sub}' for n in ('initialize','discover') for sub in ('alpha','beta','revoked')),
+          }
+          failure_phases={'prepare_donors','allocate_ephemeral_network','start_workers',
+              'direct_ingress_negatives','direct_ingress_positive_controls','configure_target_backend_auth',
+              'gateway_startup_failed','native_jwt_and_catalog','native_gateway_cases','scoped_retirement'}
+          failure_classes={'AssertionError','CalledProcessError','TimeoutExpired','FileNotFoundError',
+              'PermissionError','TimeoutError','ConnectionError','ConnectionRefusedError','OSError',
+              'URLError','HTTPError','ValueError','KeyError','TypeError','RuntimeError','JSONDecodeError'}
+          check_results=[]
+          for x in r['checks']:
+              if x.get('name') not in expected_checks:
+                  # Retain an explicit unknown check without publishing producer-provided strings.
+                  check_results.append({'name':'other','pass':bounded_bool(x['pass'])})
+              else:
+                  check_results.append({'name':x['name'],'pass':bounded_bool(x['pass'])})
+          assert len(check_results)<=1000
+          projected={
+              'schema':r['schema'],'arch':r['arch'],'pass':bounded_bool(r['pass']),
+              'g2_full_acceptance':bounded_bool(r['g2_full_acceptance']),'gateway_image':r['gateway_image'],
+              'checks_count':bounded_int(r['checks_count'],0,1000),
+              'checks_passed':bounded_int(r['checks_passed'],0,1000),
+              'effects':effects(r['effects']) if r['effects'] else None,'direct_negatives':direct,
+              'direct_positives':positives,'gateway_cases':gateway,'checks':check_results,'scoped_retirement':bounded_bool(r['scoped_retirement']),
+              'donor_worker_blob':hex_digest(r.get('donor_worker_blob'),40),
+              'protected_worker_sha256':hex_digest(r.get('protected_worker_sha256'),64),
+              'gateway_config_sha256':hex_digest(r.get('gateway_config_sha256'),64),
+          }
+          if not projected['pass']:
+              fc=r.get('failure_class')
+              fx=r.get('failed_check')
+              projected['failure_class']=fc if fc in failure_classes else 'other'
+              projected['failed_check']=fx if fx in expected_checks|failure_phases else 'other'
+          # Retain exact original receipt identity without releasing unrestricted producer text.
+          projected['producer_receipt_sha256']=hashlib.sha256(raw).hexdigest()
+          dest.mkdir(parents=True,exist_ok=True)
+          receipt=dest/'receipt.json'
+          receipt.write_text(json.dumps(projected,sort_keys=True,indent=2)+'\n')
+          (dest/'SHA256SUMS').write_text(hashlib.sha256(receipt.read_bytes()).hexdigest()+'  receipt.json\n')
+          # Verify explicit negative vectors, positive attribution and no cross-target mutation.
+          assert projected['pass'] and not projected['g2_full_acceptance']
+          assert projected['donor_worker_blob']=='afc5223b81a43197544630dd5c96600edcdf8176'
+          assert projected['protected_worker_sha256'] and projected['gateway_config_sha256']
+          assert len(check_results)==projected['checks_count']==len(expected_checks)
+          assert {x['name'] for x in check_results}==expected_checks
+          assert all(x['pass'] for x in check_results)
+          assert projected['checks_passed']==projected['checks_count']
+          assert len(direct)==14 and {(x['name'],x['target']) for x in direct}=={(n,t) for n in direct_names for t in targets}
+          assert len(positives)==2 and {x['target'] for x in positives}==set(targets)
+          assert len(gateway)==6 and {x['name'] for x in gateway}==set(gateway_spec)
+          for x in direct:
+              assert x['http_status']==401 and x['effect_delta']==0 and x['backend_error_exact']
+              assert x['effects_before']==x['effects_after']
+          for x in positives:
+              assert x['http_status']==200 and x['effect_delta']==1 and x['result_valid']
+              for t in targets:
+                  assert x['effects_after'][t]-x['effects_before'][t]==(1 if t==x['target'] else 0)
+          for x in gateway:
+              target,classification,delta=gateway_spec[x['name']]
+              assert x['target']==target and x['classification']==classification and x['effect_delta']==delta
+              status=x['http_status']
+              if classification=='allowed':
+                  assert status==200 and x['result_valid'] and x['result_present']
+                  assert not x['rpc_error_present'] and not x['tool_error']
+              else:
+                  assert not x['result_valid']
+                  if x['name']=='deny_missing_principal':
+                      assert status in (401,403)
+                  else:
+                      assert status in (401,403) or (status in (400,404) and x['rpc_error_present']) or (status==200 and (x['rpc_error_present'] or x['tool_error']))
+              for t in targets:
+                  assert x['effects_after'][t]-x['effects_before'][t]==(delta if t==target else 0)
+          # Corroborate full measured sequence without resetting effects between tests.
+          previous={'research':0,'operations':0}
+          for x in direct+positives+gateway:
+              assert x['effects_before']==previous
+              previous=x['effects_after']
+          assert projected['effects']==previous=={'research':2,'operations':2}
+          assert projected['scoped_retirement']
+          print('INDEPENDENT_R52_NATIVE_BACKEND_AUTH_EFFECTS=PASS',r['arch'])
+          PY
+          (cd "$RUNNER_TEMP/r52-evidence" && sha256sum -c SHA256SUMS)
+      - name: Retire only this ephemeral native workload
+        if: always()
+        run: |
+          set -euo pipefail
+          docker rm -f toolbelt-r52-native-backend-auth >/dev/null 2>&1 || true
+          docker network rm toolbelt-r52-native-backend-auth-net >/dev/null 2>&1 || true
+          test -z "$(docker ps -aq --filter name=^/toolbelt-r52-native-backend-auth$)"
+          test -z "$(docker network ls -q --filter name=^toolbelt-r52-native-backend-auth-net$)"
+          echo R52_SCOPED_RETIREMENT=PASS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: r52-native-backend-auth-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/r52-evidence/receipt.json
+            ${{ runner.temp }}/r52-evidence/SHA256SUMS
+          if-no-files-found: warn
+          retention-days: 7
