@@ -1,0 +1,174 @@
+name: Public Go Tool Belt original binary trust-boundary adversarial test
+on:
+  pull_request:
+    types: [opened, synchronize]
+    paths:
+      - experiments/g1-go-trust-boundary/**
+      - .github/workflows/public-g1-go-security-boundaries.yml
+permissions:
+  actions: read
+  contents: read
+jobs:
+  controller-security:
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/public-g1-go-security-boundaries-20261214'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x64
+            machine: '62'
+            artifact: '16735705285'
+            sha: '359922cf5caa6284405a46a37576416caf837f13154f8baf8f1ada9ea7d3783b'
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            machine: '183'
+            artifact: '16735012013'
+            sha: '2c379737267ec62725ed64414d58cfdd3586b5622e75e8e19b96baa151123ee5'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: workcell
+          persist-credentials: false
+      - name: Pin public source and retrieve original immutable C11 artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ matrix.artifact }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git -C workcell rev-parse HEAD)" = "$EXPECTED_HEAD"
+          mkdir -p "$RUNNER_TEMP/c13/producer" "$RUNNER_TEMP/c13/report"
+          api="https://api.github.com/repos/SemperSupra/mcp-projection/actions/artifacts/$ARTIFACT_ID"
+          curl --silent --show-error --fail --max-time 30 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "$api" -o "$RUNNER_TEMP/c13/producer/meta.json"
+          curl --silent --show-error --fail --location --max-time 90 -H "Authorization: Bearer $GH_TOKEN" "$api/zip" -o "$RUNNER_TEMP/c13/producer/original.zip"
+      - name: Strictly verify producer identity, archive members and native ELF
+        env:
+          ARTIFACT_ID: ${{ matrix.artifact }}
+          EXPECTED_SHA: ${{ matrix.sha }}
+          EXPECTED_MACHINE: ${{ matrix.machine }}
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/c13/producer"
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,re,stat,struct,zipfile
+          root=pathlib.Path('.')
+          meta=json.loads((root/'meta.json').read_text())
+          sha=os.environ['EXPECTED_SHA']
+          assert str(meta['id'])==os.environ['ARTIFACT_ID']
+          assert meta['workflow_run']['id']==49254653030
+          assert meta['workflow_run']['head_sha']=='c58578ea1216f94856f617f0c6908adc4860546d'
+          assert meta['digest']=='sha256:'+sha and not meta['expired']
+          raw=(root/'original.zip').read_bytes()
+          assert len(raw)<8*1024*1024 and hashlib.sha256(raw).hexdigest()==sha
+          assert hashlib.sha256(raw[:-1]+bytes([raw[-1]^1])).hexdigest()!=sha
+          basic={'SHA256SUMS','beltctl','denials.csv','effects.csv','go-build-metadata.txt',
+                 'go-native-tests.txt','index.html','policy-phases.svg','receipt.json'}
+          allowed=basic|({'preview.png'} if os.environ['EXPECTED_ARCH']=='x64' else set())
+          with zipfile.ZipFile(root/'original.zip') as archive:
+              names=archive.namelist()
+              assert len(names)==len(allowed) and set(names)==allowed
+              assert archive.testzip() is None
+              assert sum(x.file_size for x in archive.infolist())<24*1024*1024
+              for item in archive.infolist():
+                  assert item.filename in allowed and not item.is_dir()
+                  assert not stat.S_ISLNK(item.external_attr>>16)
+                  (root/item.filename).write_bytes(archive.read(item))
+          entries={}
+          for line in (root/'SHA256SUMS').read_text().splitlines():
+              m=re.fullmatch(r'([a-f0-9]{64})  (?:\./)?([A-Za-z0-9._-]+)',line)
+              assert m is not None and m[2] not in entries
+              entries[m[2]]=m[1]
+          assert set(entries)==allowed-{'SHA256SUMS'}
+          for name,digest in entries.items():
+              assert hashlib.sha256((root/name).read_bytes()).hexdigest()==digest
+          producer=json.loads((root/'receipt.json').read_text())
+          assert producer['pass'] and len(producer['checks'])==81
+          assert all(x['pass'] for x in producer['checks'])
+          assert producer['state_generation']==3
+          assert producer['concurrent_cas_winners']==1
+          assert producer['concurrent_cas_stale']==1
+          assert sum(producer['effects'].values())==5
+          executable=(root/'beltctl').read_bytes()
+          assert executable[:4]==b'\x7fELF' and executable[4]==2 and executable[5]==1
+          assert struct.unpack_from('<H',executable,18)[0]==int(os.environ['EXPECTED_MACHINE'])
+          assert 'go1.23.2' in (root/'go-build-metadata.txt').read_text()
+          custody={'schema':'g1-c13-original-binary-custody/v1',
+              'producer_run':49254653030,
+              'producer_head':'c58578ea1216f94856f617f0c6908adc4860546d',
+              'artifact_id':int(os.environ['ARTIFACT_ID']),
+              'archive_sha256':sha,'architecture':os.environ['EXPECTED_ARCH'],
+              'native_elf_machine':int(os.environ['EXPECTED_MACHINE']),
+              'binary_sha256':hashlib.sha256(executable).hexdigest(),
+              'original_members_sha256':entries,
+              'provider_archive_verified':True}
+          pathlib.Path(os.environ['RUNNER_TEMP'],'c13','report','custody.json').write_text(
+              json.dumps(custody,indent=2,sort_keys=True)+'\n')
+          print('ORIGINAL_GO_C11_BINARY_CUSTODY=PASS',os.environ['EXPECTED_ARCH'])
+          PY
+      - name: Exercise original executable under synthetic adversarial state fixtures
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          chmod 0700 "$RUNNER_TEMP/c13/producer/beltctl"
+          file "$RUNNER_TEMP/c13/producer/beltctl"
+          python3 -m py_compile workcell/experiments/g1-go-trust-boundary/probe.py
+          timeout 160s python3 workcell/experiments/g1-go-trust-boundary/probe.py \
+            --binary "$RUNNER_TEMP/c13/producer/beltctl" \
+            --arch "$ARCH" \
+            --out "$RUNNER_TEMP/c13/report"
+      - name: Independent red-team receipt, effect boundary and visualization verification
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/c13/report"
+          python3 - <<'PY'
+          import csv,hashlib,json,pathlib,xml.etree.ElementTree as ET
+          root=pathlib.Path('.')
+          receipt=json.loads((root/'receipt.json').read_text())
+          custody=json.loads((root/'custody.json').read_text())
+          assert receipt['harness_pass'] and len(receipt['checks'])>=20
+          assert all(x['pass'] for x in receipt['checks'])
+          assert receipt['security_disposition']=='RED_LOCAL_TRUST_BOUNDARY'
+          keys={x['key'] for x in receipt['findings']}
+          assert keys=={'same_uid_principal_selection','symlink_alias_cas_divergence',
+                        'duplicate_json_fields_accepted',
+                        'permissive_state_directory_accepted'}
+          assert all(x['observed'] for x in receipt['findings'])
+          assert receipt['original_binary_sha256']==custody['binary_sha256']
+          assert custody['provider_archive_verified']
+          with (root/'findings.csv').open() as f: rows=list(csv.DictReader(f))
+          assert len(rows)==4 and all(x['observed']=='True' for x in rows)
+          assert ET.parse('findings.svg').getroot().tag=='{http://www.w3.org/2000/svg}svg'
+          assert (root/'index.html').stat().st_size>1000
+          data=b''.join(p.read_bytes() for p in root.iterdir() if p.is_file())
+          assert b'-----BEGIN PRIVATE KEY-----' not in data and b'ghp_' not in data
+          print('INDEPENDENT_ORIGINAL_GO_BOUNDARY_FINDINGS=PASS')
+          print('C13_SECURITY_PRODUCT_DISPOSITION=RED_UNAUTHENTICATED_LOCAL_CONTROLLER')
+          PY
+          if command -v google-chrome >/dev/null; then
+            timeout 30s google-chrome --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --no-first-run --window-size=1440,1000 --screenshot="$PWD/preview.png" "file://$PWD/index.html" >/dev/null 2>&1
+            python3 - <<'PY'
+          import pathlib,struct
+          b=pathlib.Path('preview.png').read_bytes()
+          assert b[:8]==b'\x89PNG\r\n\x1a\n' and struct.unpack('>II',b[16:24])==(1440,1000)
+          print('C13_BROWSER_VISUAL=PASS')
+          PY
+          else
+            echo C13_BROWSER_VISUAL=UNAVAILABLE
+          fi
+          sha256sum ./*.json ./*.csv ./*.svg ./index.html > SHA256SUMS
+          if test -f preview.png; then sha256sum preview.png >> SHA256SUMS; fi
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: toolbelt-c13-go-trust-boundary-${{ matrix.arch }}
+          path: ${{ runner.temp }}/c13/report/
+          if-no-files-found: warn
+          retention-days: 7
