@@ -1,0 +1,135 @@
+name: Public G2 native CEL policy epoch and concurrency
+on:
+  pull_request:
+    types: [opened, synchronize]
+    paths:
+      - experiments/g2-native-policy-epoch/**
+      - .github/workflows/public-g2-native-policy-epoch.yml
+permissions:
+  contents: read
+jobs:
+  policy-epoch:
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/public-g2-policy-epoch-20261214'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          path: candidate
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: SemperSupra/mcp-projection
+          ref: 27c878d7e055d241940eca197a8dc28211738b26
+          persist-credentials: false
+          path: g1
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: SemperSupra/agent-dispatch
+          ref: 28e92309c5f41a8a33903ece1a50158e7187994a
+          persist-credentials: false
+          path: donor
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: SemperSupra/agent-dispatch
+          ref: 44906edf33e24a58f8a3487bffa0fb30be0d8604
+          persist-credentials: false
+          path: oracle
+      - name: Pin reviewed public donors, native platform and image
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          test "$(git -C candidate rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git -C g1 rev-parse HEAD)" = 27c878d7e055d241940eca197a8dc28211738b26
+          test "$(git -C donor rev-parse HEAD)" = 28e92309c5f41a8a33903ece1a50158e7187994a
+          test "$(git -C oracle rev-parse HEAD)" = 44906edf33e24a58f8a3487bffa0fb30be0d8604
+          python3 -m py_compile candidate/experiments/g2-native-policy-epoch/run.py
+          mkdir -p "$RUNNER_TEMP/toolbelt-g2"
+          docker pull cr.agentgateway.dev/agentgateway@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b
+          native="$(docker image inspect --format '{{.Architecture}}' cr.agentgateway.dev/agentgateway@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b)"
+          if test "$EXPECTED_ARCH" = arm64; then
+            test "$(uname -m)" = aarch64
+            test "$native" = arm64
+          else
+            test "$(uname -m)" = x86_64
+            test "$native" = amd64
+          fi
+          echo "G2_NATIVE_PLATFORM=PASS runner=$(uname -m) image=$native"
+      - name: Concurrent native MCP calls, policy selection switch, and principal revocation
+        run: |
+          set -euo pipefail
+          timeout 470s python3 candidate/experiments/g2-native-policy-epoch/run.py \
+            --donor donor --oracle oracle --g1 g1 --out "$RUNNER_TEMP/toolbelt-g2"
+      - name: Independently verify native effect ledger, policy epochs and product
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/toolbelt-g2"
+          python3 - <<'PY'
+          import csv,hashlib,json,pathlib,xml.etree.ElementTree as ET
+          root=pathlib.Path('.')
+          r=json.loads((root/'receipt.json').read_text())
+          p=json.loads((root/'phases.json').read_text())
+          assert r['pass'] and len(r['checks'])>=28 and all(x['pass'] for x in r['checks'])
+          assert r['gateway_image']=='cr.agentgateway.dev/agentgateway@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b'
+          assert r['native_policy_enforcement']=='pinned Agentgateway JWT/CEL'
+          assert r['fixture_policy_management']=='external synthetic file and restart'
+          assert (r['allowed_native_effects'],r['denied_native_invocations'])==(51,55)
+          assert r['concurrent_results']['success']==48 and r['concurrent_results']['denied']==48
+          assert len(r['effects'])==12 and sum(r['effects'].values())==51
+          assert (r['effects']['research'],r['effects']['operations'],r['effects']['dispatch'])==(24,25,2)
+          assert [p[x]['allow'] for x in ('A','B','C')]==[48,2,1]
+          assert [p[x]['deny'] for x in ('A','B','C')]==[48,3,4]
+          assert len({p[x]['policy_sha256'] for x in ('A','B','C')})==3
+          assert p['C']['native_beta_catalog']==[] and p['C']['token_state']=='beta unchanged valid synthetic JWT'
+          with (root/'effects.csv').open() as f: effects=list(csv.DictReader(f))
+          with (root/'denials.csv').open() as f: denials=list(csv.DictReader(f))
+          assert len(effects)==51 and len(denials)==7
+          assert all(x['blocked']=='True' and x['zero_forbidden_effects']=='True' for x in denials)
+          assert len([x for x in effects if x['phase']=='A'])==48
+          assert len([x for x in effects if x['phase']=='B'])==2
+          assert len([x for x in effects if x['phase']=='C'])==1
+          assert ET.parse('native-epochs.svg').getroot().tag=='{http://www.w3.org/2000/svg}svg'
+          assert (root/'index.html').stat().st_size>1000
+          print('INDEPENDENT_G2_EFFECTS_AND_REVOCATION=PASS',r['native_config_arch'])
+          PY
+          if command -v google-chrome >/dev/null; then
+            timeout 30s google-chrome --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --no-first-run --window-size=1440,1000 --screenshot="$PWD/preview.png" "file://$PWD/index.html" >/dev/null 2>&1
+            python3 - <<'PY'
+          import pathlib,struct
+          b=pathlib.Path('preview.png').read_bytes()
+          assert b[:8]==b'\x89PNG\r\n\x1a\n' and struct.unpack('>II',b[16:24])==(1440,1000)
+          print('G2_NATIVE_BROWSER_PREVIEW=PASS')
+          PY
+          else
+            echo G2_NATIVE_BROWSER_PREVIEW=UNAVAILABLE
+          fi
+          sha256sum ./*.svg ./*.json ./*.csv ./index.html > SHA256SUMS
+          if test -f preview.png; then sha256sum preview.png >> SHA256SUMS; fi
+      - name: Independently retire only this job fixture
+        if: always()
+        run: |
+          set -euo pipefail
+          docker rm -f g2-native-policy-epoch >/dev/null 2>&1 || true
+          docker network rm g2-native-policy-epoch-net >/dev/null 2>&1 || true
+          test -z "$(docker ps -aq --filter name=^/g2-native-policy-epoch$)"
+          test -z "$(docker network ls -q --filter name=^g2-native-policy-epoch-net$)"
+          echo G2_SCOPED_RETIREMENT=PASS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: toolbelt-g2-native-policy-${{ matrix.arch }}
+          path: ${{ runner.temp }}/toolbelt-g2/
+          if-no-files-found: warn
+          retention-days: 7
