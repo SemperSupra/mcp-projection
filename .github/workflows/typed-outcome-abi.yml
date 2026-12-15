@@ -1,0 +1,59 @@
+name: Native public typed MCP outcome ABI
+on:
+  pull_request:
+    paths:
+      - 'experiments/typed-outcome-abi/**'
+      - '.github/workflows/typed-outcome-abi.yml'
+permissions:
+  contents: read
+jobs:
+  outcome:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+          - runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - name: Fetch candidate exact head
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Set pinned Go toolchain
+        uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00
+        with:
+          go-version: '1.23.2'
+          cache: false
+      - name: Native SDK ABI and original receipt
+        shell: bash
+        working-directory: experiments/typed-outcome-abi
+        env:
+          EXACT_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXACT_HEAD"
+          echo "exact_head=$EXACT_HEAD"
+          echo "native_arch=$(uname -m)"
+          go version
+          go mod download
+          go mod verify
+          go vet ./...
+          go build ./...
+          go test -race -count=1 -json ./... | tee "$RUNNER_TEMP/typed-outcome-test.jsonl"
+          sha256sum "$RUNNER_TEMP/typed-outcome-test.jsonl" | tee "$RUNNER_TEMP/typed-outcome-test.sha256"
+          printf '%s\n' "source=$EXACT_HEAD" "arch=$(uname -m)" "go=$(go version)" "scope=public-only" "outcome=PASS" > "$RUNNER_TEMP/typed-outcome-receipt.txt"
+      - name: Upload original native evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: typed-outcome-${{ matrix.runner }}
+          path: |
+            ${{ runner.temp }}/typed-outcome-test.jsonl
+            ${{ runner.temp }}/typed-outcome-test.sha256
+            ${{ runner.temp }}/typed-outcome-receipt.txt
+          if-no-files-found: warn
+          retention-days: 7
