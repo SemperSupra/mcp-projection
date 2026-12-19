@@ -1,0 +1,64 @@
+name: Public belt parity and wheel inventory
+on:
+  pull_request:
+    paths:
+      - 'experiments/beltctl-parity/**'
+      - '.github/workflows/beltctl-parity.yml'
+permissions:
+  contents: read
+jobs:
+  parity:
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.23.2'
+          cache: false
+      - name: Build existing controller
+        working-directory: experiments/g1-go-belt-controller
+        run: |
+          go version
+          go test ./...
+          go build -o "$RUNNER_TEMP/beltctl" ./cmd/beltctl
+      - name: Compare CLI against independent synthetic oracle
+        working-directory: experiments/beltctl-parity
+        env:
+          BELTCTL: ${{ runner.temp }}/beltctl
+        run: python3 -m unittest -v test_parity
+  wheels:
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Inventory binary wheels
+        run: |
+          set -euo pipefail
+          python3 -c 'import sys; sys.exit(0 if sys.version_info[:2] == (3, 12) else 1)'
+          python3 -m pip download --only-binary=:all: --no-deps -r experiments/lifecycle-native/requirements.txt --dest "$RUNNER_TEMP/wheels"
+          python3 - <<'PY'
+          import hashlib, os
+          from pathlib import Path
+          wheels = sorted((Path(os.environ["RUNNER_TEMP"]) / "wheels").glob("*.whl"))
+          if len(wheels) != 29:
+              raise SystemExit(f"Expected 29 wheels, got {len(wheels)}")
+          for wheel in wheels:
+              print("WHEEL_SHA256", wheel.name, hashlib.sha256(wheel.read_bytes()).hexdigest())
+          PY
