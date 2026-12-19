@@ -10,7 +10,7 @@ import unittest
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
-from mcp.client.streamable_http import streamablehttp_client
+from mcp.client.streamable_http import streamable_http_client
 import store
 
 SERVER = str(Path(__file__).with_name("server.py"))
@@ -42,7 +42,7 @@ async def session_for(path, transport):
                 await asyncio.sleep(0.1)
         else:
             raise TimeoutError("HTTP server did not start")
-        async with streamablehttp_client(f"http://127.0.0.1:{port}/mcp") as (read, write, _):
+        async with streamable_http_client(f"http://127.0.0.1:{port}/mcp") as (read, write, _):
             async with ClientSession(read, write) as session:
                 await session.initialize()
                 yield session
