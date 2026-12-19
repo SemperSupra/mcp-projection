@@ -63,3 +63,5 @@ jobs:
           for wheel in wheels:
               print("WHEEL_SHA256", wheel.name, hashlib.sha256(wheel.read_bytes()).hexdigest())
           PY
+      - name: Compare wheel digests with PyPI release metadata
+        run: python3 experiments/beltctl-parity/verify_pypi_metadata.py "$RUNNER_TEMP/wheels"
