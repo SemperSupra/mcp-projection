@@ -35,7 +35,8 @@ jobs:
       - name: Install pinned MCP SDK
         run: |
           python3 -m venv "$RUNNER_TEMP/mcp-venv"
-          "$RUNNER_TEMP/mcp-venv/bin/python" -m pip install 'mcp==1.29.0'
+          "$RUNNER_TEMP/mcp-venv/bin/python" -m pip install --no-deps -r experiments/lifecycle-native/requirements.txt
+          "$RUNNER_TEMP/mcp-venv/bin/python" -m pip check
           "$RUNNER_TEMP/mcp-venv/bin/python" -m pip freeze
       - name: Qualify transport
         working-directory: experiments/lifecycle-native
