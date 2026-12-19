@@ -35,7 +35,7 @@ jobs:
       - name: Install pinned MCP SDK
         run: |
           python3 -m venv "$RUNNER_TEMP/mcp-venv"
-          "$RUNNER_TEMP/mcp-venv/bin/python" -m pip install --no-deps -r experiments/lifecycle-native/requirements.txt
+          "$RUNNER_TEMP/mcp-venv/bin/python" -m pip install --require-hashes --only-binary=:all: --no-deps -r experiments/lifecycle-native/requirements-hashes.txt
           "$RUNNER_TEMP/mcp-venv/bin/python" -m pip check
           "$RUNNER_TEMP/mcp-venv/bin/python" -m pip freeze
       - name: Qualify transport
@@ -62,7 +62,7 @@ jobs:
       - name: Install pinned dependencies
         run: |
           python3 -m venv "$RUNNER_TEMP/mcp-venv"
-          "$RUNNER_TEMP/mcp-venv/bin/python" -m pip install --no-deps -r experiments/lifecycle-native/requirements.txt
+          "$RUNNER_TEMP/mcp-venv/bin/python" -m pip install --require-hashes --only-binary=:all: --no-deps -r experiments/lifecycle-native/requirements-hashes.txt
           "$RUNNER_TEMP/mcp-venv/bin/python" -m pip check
       - name: Verify MCP notifications
         working-directory: experiments/lifecycle-native
