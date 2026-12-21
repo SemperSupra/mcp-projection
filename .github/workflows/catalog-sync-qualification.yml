@@ -34,3 +34,33 @@ jobs:
           BELTCTL: ${{ runner.temp }}/beltctl
           PYTHONDONTWRITEBYTECODE: '1'
         run: python3 -m unittest discover -s experiments/catalog-sync-qualification -v
+  regression:
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.23.2'
+          cache: false
+      - name: Test and build existing controller
+        run: |
+          cd experiments/g1-go-belt-controller
+          go test ./...
+          CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/beltctl" ./cmd/beltctl
+      - name: Run existing parity and bridge tests
+        env:
+          BELTCTL: ${{ runner.temp }}/beltctl
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 -m unittest discover -s experiments/beltctl-parity -v
+          python3 -m unittest discover -s experiments/catalog-controller-bridge -v
+          python3 -m unittest discover -s experiments/synthetic-capability-lifecycle -v
