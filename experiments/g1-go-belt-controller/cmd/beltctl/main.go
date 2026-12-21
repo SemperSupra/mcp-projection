@@ -265,6 +265,15 @@ func execute(args []string) int {
   case "allow":
    decision:=decide(s,*principal,*tool)
    result=Outcome{Status:"DECIDED",Generation:s.Generation,Allowed:&decision}
+  case "catalog-sync":
+   if expected==0||s.Generation!=expected {return fail("STALE_GENERATION")}
+   next,err:=syncCatalogBelts(s,*seed)
+   if err!=nil {return err}
+   next.Generation++
+   data,sha,err:=payload(next)
+   if err!=nil {return err}
+   if err:=publish(*path,data);err!=nil {return err}
+   result=Outcome{Status:"COMMITTED",Generation:next.Generation,SHA256:sha}
   case "select","revoke","fault-before-rename":
    if expected==0||s.Generation!=expected {return fail("STALE_GENERATION")}
    p,ok:=s.Principals[*principal]
