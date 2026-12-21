@@ -1,0 +1,41 @@
+name: Public synthetic controller bundle
+on:
+  pull_request:
+    paths:
+      - 'experiments/controller-release-bundle/**'
+      - '.github/workflows/controller-release-bundle.yml'
+permissions:
+  contents: read
+jobs:
+  bundle:
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.23.2'
+          cache: false
+      - name: Build native controller
+        run: |
+          cd experiments/g1-go-belt-controller
+          CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/beltctl" ./cmd/beltctl
+      - name: Package and smoke test
+        env:
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 experiments/controller-release-bundle/package.py --binary "$RUNNER_TEMP/beltctl" --output "$RUNNER_TEMP/bundle" --source "$SOURCE_SHA"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: synthetic-controller-${{ matrix.runner }}
+          path: ${{ runner.temp }}/bundle/*
+          if-no-files-found: error
+          retention-days: 7
