@@ -13,6 +13,7 @@ def tool_id(cap):
 def project(catalog, selections):
     """Build a fresh beltctl seed from a catalog snapshot and explicit selections.
 
+    Controller generation starts at 1 independently of catalog generation.
     The caller must supply the catalog snapshot atomically. This fixture has no
     authority to change an existing controller or issue principal grants.
     """
@@ -44,5 +45,5 @@ def project(catalog, selections):
                                  "grants": sorted(ids[k] for k in grants if k in ids)}
     if not 2 <= len(principals) <= 8:
         raise ValueError("PRINCIPAL_COUNT")
-    return {"schema": "g1-go-belt-controller/v1", "generation": catalog.generation,
+    return {"schema": "g1-go-belt-controller/v1", "generation": 1,
             "belts": belts, "principals": principals}
