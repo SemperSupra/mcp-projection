@@ -58,6 +58,34 @@ class BridgeTests(unittest.TestCase):
         self.assertIn(tool_id(capability("v1")), before["belts"]["reader"]["tools"])
 
     @unittest.skipUnless(os.environ.get("BELTCTL"), "native controller requires BELTCTL")
+    def test_native_selection_restart(self):
+        seed = project(self.c, self.selection)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "seed.json").write_text(json.dumps(seed))
+            def cli(op, *args, success=True):
+                p = subprocess.run([os.environ["BELTCTL"], op, "-state", str(root / "state.json"), *args],
+                                   capture_output=True, text=True, timeout=15)
+                self.assertEqual(p.returncode == 0, success, p.stdout + p.stderr)
+                return json.loads(p.stdout)
+            self.assertEqual(cli("init", "-seed", str(root / "seed.json"))["status"], "INITIALIZED")
+            self.assertTrue(cli("allow", "-principal", "alice", "-tool", tool_id(capability("v1")))["allowed"])
+            self.assertEqual(cli("select", "-principal", "alice", "-belt", "operator", "-expected", "1")["status"], "COMMITTED")
+            # Each CLI invocation starts a new process and reloads the durable state.
+            state = cli("read")["state"]
+            self.assertEqual(state["principals"]["alice"]["selected"], "operator")
+            self.assertEqual(state["generation"], 2)
+            self.assertFalse(cli("allow", "-principal", "alice", "-tool", tool_id(capability("v1")))["allowed"])
+            stale = cli("select", "-principal", "alice", "-belt", "reader", "-expected", "1", success=False)
+            self.assertEqual(stale["error_code"], "STALE_GENERATION")
+            self.assertEqual(cli("read")["state"], state)
+            self.assertEqual(cli("select", "-principal", "alice", "-belt", "reader", "-expected", "2")["status"], "COMMITTED")
+            self.assertTrue(cli("allow", "-principal", "alice", "-tool", tool_id(capability("v1")))["allowed"])
+            self.assertEqual(cli("revoke", "-principal", "alice", "-expected", "3")["status"], "COMMITTED")
+            self.assertTrue(cli("read")["state"]["principals"]["alice"]["revoked"])
+            self.assertFalse(cli("allow", "-principal", "alice", "-tool", tool_id(capability("v1")))["allowed"])
+
+    @unittest.skipUnless(os.environ.get("BELTCTL"), "native controller requires BELTCTL")
     def test_native_readback_and_decisions(self):
         seed = project(self.c, self.selection)
         with tempfile.TemporaryDirectory() as tmp:
