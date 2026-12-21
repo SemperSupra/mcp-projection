@@ -31,7 +31,8 @@ class BridgeTests(unittest.TestCase):
     def test_snapshot_identity_and_selection(self):
         seed = project(self.c, self.selection)
         self.assertEqual(seed, project(self.c, dict(reversed(list(self.selection.items())))))
-        self.assertEqual(seed["generation"], 6)
+        self.assertEqual(self.c.generation, 6)
+        self.assertEqual(seed["generation"], 1)
         self.assertEqual(seed["belts"]["reader"]["version"], 1)
         self.assertEqual(seed["principals"]["alice"]["grants"], [tool_id(capability("v1"))])
         self.assertNotEqual(tool_id(capability("v1")), tool_id(capability("v2")))
