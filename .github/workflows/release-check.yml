@@ -1,0 +1,49 @@
+name: Public synthetic release check
+on:
+  pull_request:
+    paths:
+      - 'experiments/release-check/**'
+      - '.github/workflows/release-check.yml'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.23.2'
+          cache: false
+      - name: Test and build controller
+        run: |
+          cd experiments/g1-go-belt-controller
+          go test ./...
+          CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/beltctl" ./cmd/beltctl
+      - name: Install pinned SDK
+        run: |
+          python3 -m venv "$RUNNER_TEMP/mcp-venv"
+          "$RUNNER_TEMP/mcp-venv/bin/python" -m pip install --require-hashes --only-binary=:all: --no-deps -r experiments/lifecycle-native/requirements-hashes.txt
+          "$RUNNER_TEMP/mcp-venv/bin/python" -m pip check
+      - name: Run release checks
+        env:
+          BELTCTL: ${{ runner.temp }}/beltctl
+          PYTHONDONTWRITEBYTECODE: '1'
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+        run: '"$RUNNER_TEMP/mcp-venv/bin/python" experiments/release-check/check.py --source "$SOURCE_SHA" --receipt "$RUNNER_TEMP/receipt.json"'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: synthetic-release-check-${{ matrix.runner }}
+          path: ${{ runner.temp }}/receipt.json
+          if-no-files-found: error
+          retention-days: 7
