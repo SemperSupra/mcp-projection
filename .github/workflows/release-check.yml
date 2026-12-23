@@ -3,6 +3,10 @@ on:
   pull_request:
     paths:
       - 'experiments/release-check/**'
+      - 'experiments/lifecycle-native/**'
+      - 'experiments/beltctl-parity/**'
+      - 'experiments/release-packaging-smoke/**'
+      - 'experiments/controller-release-bundle/**'
       - '.github/workflows/release-check.yml'
 permissions:
   contents: read
