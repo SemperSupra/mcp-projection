@@ -1,0 +1,36 @@
+name: Synthetic capability lifecycle qualification
+on:
+  pull_request:
+    paths:
+      - 'experiments/synthetic-capability-lifecycle/**'
+      - '.github/workflows/synthetic-capability-lifecycle.yml'
+permissions:
+  contents: read
+jobs:
+  transitions:
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        mode: [normal, optimized]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Run synthetic lifecycle oracle
+        working-directory: experiments/synthetic-capability-lifecycle
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          uname -m
+          python3 --version
+          if [ "$MODE" = optimized ]; then
+            python3 -O -m unittest -v test_model
+          else
+            python3 -m unittest -v test_model
+          fi
