@@ -1,0 +1,374 @@
+name: Public R53H policy-aware native extAuthz intent admission
+on:
+  pull_request:
+    types: [opened]
+    paths:
+      - experiments/r53h-policy-aware-extauthz-intent/run.py
+      - .github/workflows/public-r53h-policy-aware-extauthz-intent.yml
+permissions:
+  contents: read
+jobs:
+  native-composed-auth:
+    if: github.repository == 'SemperSupra/mcp-projection' && github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/public-r53h-policy-aware-extauthz-intent-20261215'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    env:
+      ARCH: ${{ matrix.arch }}
+      IMAGE: cr.agentgateway.dev/agentgateway@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          path: candidate
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: SemperSupra/mcp-projection
+          ref: 27c878d7e055d241940eca197a8dc28211738b26
+          persist-credentials: false
+          path: g1
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: SemperSupra/agent-dispatch
+          ref: 28e92309c5f41a8a33903ece1a50158e7187994a
+          persist-credentials: false
+          path: donor
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: SemperSupra/agent-dispatch
+          ref: 44906edf33e24a58f8a3487bffa0fb30be0d8604
+          persist-credentials: false
+          path: oracle
+      - name: Pin native runner, public source and released native OCI image
+        env:
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          candidate_head="$(git -C candidate rev-parse HEAD)"
+          test "$candidate_head" = "$HEAD"
+          runner_path=experiments/r53h-policy-aware-extauthz-intent/run.py
+          workflow_path=.github/workflows/public-r53h-policy-aware-extauthz-intent.yml
+          echo "R53H_CANDIDATE_HEAD=$candidate_head" >> "$GITHUB_ENV"
+          echo "R53H_RUNNER_BLOB=$(git -C candidate hash-object "$runner_path")" >> "$GITHUB_ENV"
+          echo "R53H_RUNNER_SHA256=$(sha256sum "candidate/$runner_path" | cut -d " " -f 1)" >> "$GITHUB_ENV"
+          echo "R53H_WORKFLOW_BLOB=$(git -C candidate hash-object "$workflow_path")" >> "$GITHUB_ENV"
+          echo "R53H_WORKFLOW_SHA256=$(sha256sum "candidate/$workflow_path" | cut -d " " -f 1)" >> "$GITHUB_ENV"
+          test "$(git -C g1 rev-parse HEAD)" = 27c878d7e055d241940eca197a8dc28211738b26
+          test "$(git -C g1 rev-parse HEAD:experiments/g1-twelve-upstream/run.py)" = afc5223b81a43197544630dd5c96600edcdf8176
+          test "$(git -C donor rev-parse HEAD)" = 28e92309c5f41a8a33903ece1a50158e7187994a
+          test "$(git -C oracle rev-parse HEAD)" = 44906edf33e24a58f8a3487bffa0fb30be0d8604
+          python3 -m py_compile candidate/experiments/r53h-policy-aware-extauthz-intent/run.py
+          mkdir -p "$RUNNER_TEMP/r53h-work" "$RUNNER_TEMP/r53h-evidence"
+          timeout --kill-after=5s 240s docker pull "$IMAGE"
+          native="$(docker image inspect --format '{{.Architecture}}' "$IMAGE")"
+          if test "$ARCH" = arm64; then
+            test "$(uname -m)" = aarch64
+            test "$native" = arm64
+          else
+            test "$ARCH" = x64
+            test "$(uname -m)" = x86_64
+            test "$native" = amd64
+          fi
+          echo R53H_NATIVE_SOURCE_IMAGE_PINS=PASS
+      - name: Execute composed native gateway, extAuthz sidecar and backend credentials
+        id: execute
+        run: |
+          set -euo pipefail
+          # Never publish process or gateway raw logs, which could contain credentials.
+          if timeout --kill-after=5s 260s python3 candidate/experiments/r53h-policy-aware-extauthz-intent/run.py \
+            --donor donor --g1 g1 --oracle oracle --arch "$ARCH" --out "$RUNNER_TEMP/r53h-work" \
+            > "$RUNNER_TEMP/r53h-work/producer.log" 2>&1; then
+            echo R53H_NATIVE_PRODUCER_EXIT=PASS
+          else
+            rc=$?
+            echo "R53H_NATIVE_PRODUCER_EXIT=FAIL rc=$rc"
+            exit "$rc"
+          fi
+      - name: Independently verify composed effect and intent oracle
+        id: verify
+        if: always() && steps.execute.outcome != 'skipped'
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import atexit,hashlib,json,os,pathlib,re
+          temp=pathlib.Path(os.environ['RUNNER_TEMP'])
+          root=temp/'r53h-work'
+          dest=temp/'r53h-evidence'
+          dest.mkdir(parents=True,exist_ok=True)
+          _state={'ok':False,'receipt':None}
+          _LIMITATIONS=[
+              'Synthetic fixture credentials, JWT claims, issuer and two MCP workers only',
+              'Static bearer file keys over plain HTTP: TLS/mTLS, replay, rotation untested',
+              'Intent hash is C41 whole-request hash; C45 replay defect not re-qualified, no exactly-once claim',
+              'SQLite full-sync fixture is not qualified production durable storage or provider-native audit',
+              'Direct ingress reachable within disposable runner; network isolation not qualified',
+              'No real principal/workset, durable recovery, production host, tenant or G6 selection']
+          def _safe_limitations(v):
+              out=[x for x in v if isinstance(x,str) and re.fullmatch(r'[A-Za-z0-9 ,;:/().\-]{1,256}',x)][:10] if isinstance(v,list) else []
+              return out or list(_LIMITATIONS)
+          def _emit_failure_projection():
+              # Runs via atexit even when a verifier assert kills the script,
+              # so RED runs retain sanitized evidence. Allowlist only: raw
+              # receipt/log are never copied to the evidence directory.
+              if _state['ok']:
+                  return
+              try:
+                  r=_state['receipt'] if isinstance(_state['receipt'],dict) else {}
+                  def bint(v,lo,hi):
+                      return v if type(v) is int and lo<=v<=hi else None
+                  def eff(v):
+                      if not isinstance(v,dict):
+                          return None
+                      out={k:bint(v.get(k),0,100) for k in ('research','operations')}
+                      return out if all(x is not None for x in out.values()) else None
+                  def sname(v):
+                      return v if isinstance(v,str) and re.fullmatch(r'[a-z0-9_]{1,80}',v) else 'unknown'
+                  checks=[{'name':c['name'],'pass':c['pass']} for c in r.get('checks',[])
+                      if isinstance(c,dict) and sname(c.get('name'))!='unknown'
+                      and type(c.get('pass')) is bool][:200] if isinstance(r.get('checks'),list) else []
+                  cases=[]
+                  for v in (r.get('cases') if isinstance(r.get('cases'),list) else [])[:100]:
+                      if not isinstance(v,dict):
+                          continue
+                      row={'name':v.get('name'),'target':v.get('target'),
+                          'http_status':bint(v.get('http_status'),0,599),
+                          'classification':v.get('classification'),
+                          'effects_before':eff(v.get('effects_before')),
+                          'effects_after':eff(v.get('effects_after')),
+                          'intents_before':bint(v.get('intents_before'),0,100),
+                          'intents_after':bint(v.get('intents_after'),0,100),
+                          'authorizer_calls_before':bint(v.get('authorizer_calls_before'),0,100),
+                          'authorizer_calls_after':bint(v.get('authorizer_calls_after'),0,100),
+                          'authorizer_event_method':v.get('authorizer_event_method') if v.get('authorizer_event_method') in ('tools/call','initialize','tools/list') else None,
+                          'authorizer_principal_tag':v.get('authorizer_principal_tag') if v.get('authorizer_principal_tag') in ('alpha','beta','other','missing','duplicate') else None,
+                          'authorizer_principal_count':bint(v.get('authorizer_principal_count'),0,10)}
+                      if (sname(row['name'])!='unknown' and row['target'] in ('research','operations')
+                              and sname(row['classification'])!='unknown'
+                              and all(row[k] is not None for k in row
+                                      if k not in ('name','target','classification'))):
+                          cases.append(row)
+                  fc=r.get('failure_class')
+                  proj={'schema':'toolbelt-r53h-policy-aware-extauthz-intent/v1',
+                      'arch':r.get('arch') if r.get('arch') in ('x64','arm64') else os.environ.get('ARCH','unknown'),
+                      'pass':False,'g2_full_acceptance':False,'exactly_once_claimed':False,
+                      'gateway_image':os.environ.get('IMAGE'),
+                      'failed_check':sname(r.get('failed_check')),'phase':sname(r.get('phase')),
+                      'failure_detail_code':sname(r.get('failure_detail_code')),
+                      'failure_class':fc if isinstance(fc,str) and re.fullmatch(r'[A-Za-z]{1,40}',fc) else 'unknown',
+                      'checks':checks,'checks_count':len(checks),
+                      'checks_passed':sum(c['pass'] for c in checks),'cases':cases,
+                      'effects':eff(r.get('effects')) or {'research':0,'operations':0},
+                      'committed_intents':bint(r.get('committed_intents'),0,100) or 0,
+                      'scoped_retirement':r.get('scoped_retirement') is True,
+                      'limitations':_safe_limitations(r.get('limitations')),
+                      'source_identity':{k:v for k,v in (r.get('source_identity',{}) if isinstance(r.get('source_identity'),dict) else {}).items() if k in ('candidate_commit','runner_blob','runner_sha256','workflow_blob','workflow_sha256') and isinstance(v,str) and re.fullmatch(r'[a-f0-9]{40}|[a-f0-9]{64}',v)}}
+                  # Prefer the producer's own sanitized projection when present.
+                  producer=root/'failure-projection.json'
+                  if producer.is_file() and producer.stat().st_size<=200000:
+                      cand=json.loads(producer.read_bytes())
+                      if isinstance(cand,dict) and cand.get('pass') is False:
+                          proj={k:cand[k] for k in proj if k in cand}
+                          proj['limitations']=_safe_limitations(proj.get('limitations'))
+                          raw_identity=proj.get('source_identity')
+                          safe_identity={}
+                          if isinstance(raw_identity,dict):
+                              commit=raw_identity.get('candidate_commit')
+                              if commit=='NOT_EXPOSED' or (isinstance(commit,str) and re.fullmatch(r'[a-f0-9]{40}',commit)):
+                                  safe_identity['candidate_commit']=commit
+                              for key,length in (('runner_blob',40),('workflow_blob',40),('runner_sha256',64),('workflow_sha256',64)):
+                                  value=raw_identity.get(key)
+                                  if isinstance(value,str) and re.fullmatch(r'[a-f0-9]{%d}'%length,value):
+                                      safe_identity[key]=value
+                          proj['source_identity']=safe_identity
+                  dest.mkdir(parents=True,exist_ok=True)
+                  fp=dest/'failure-projection.json'
+                  fp.write_text(json.dumps(proj,sort_keys=True,indent=2)+'\n')
+                  (dest/'SHA256SUMS').write_text(hashlib.sha256(fp.read_bytes()).hexdigest()+'  failure-projection.json\n')
+              except Exception:
+                  pass
+          atexit.register(_emit_failure_projection)
+          raw=(root/'receipt.json').read_bytes()
+          assert len(raw) <= 200000, 'bounded receipt size'
+          r=json.loads(raw)
+          _state['receipt']=r
+          targets=('research','operations')
+          # Ordered case oracle includes read-only, policy, body-bound and repeat vectors.
+          spec={}
+          for t in targets:
+              for n in ('missing','wrong','cross_target','caller_jwt','duplicate_valid_first','duplicate_valid_last','nonascii'):
+                  spec[f'direct_{t}_{n}']=(t,'denied',0,0)
+          for n in ('missing','wrong','user_jwt','duplicate_valid_first','duplicate_valid_last','nonascii','missing_principal'):
+              spec[f'sidecar_{n}']=('research','denied',0,0)
+          for subject in ('alpha','beta','revoked'):
+              spec[f'readonly_initialize_{subject}']=('research','readonly',0,0)
+              spec[f'readonly_tools_list_{subject}']=('research','readonly',0,0)
+          spec['deny_missing_sub_tool_call']=('research','denied',0,0)
+          spec.update({
+              'allow_research':('research','allowed',1,1),'allow_research_read':('research','allowed',1,1),'allow_operations':('operations','allowed',1,1),
+              'deny_alpha_operations':('operations','denied',0,0),'deny_beta_research':('research','denied',0,0),
+              'deny_spoofed_beta_subject':('operations','denied',0,0),'deny_missing_principal':('research','denied',0,0),
+              'deny_revoked':('research','denied',0,0),'deny_within_target_tool':('research','denied',0,0),
+              'allow_subject_spoof_variant_1':('research','allowed',1,1),'allow_subject_spoof_variant_2':('research','allowed',1,1),
+              'allow_subject_spoof_variant_3':('research','allowed',1,1),'deny_oversized_body':('research','denied',0,0),
+              'deny_partial_body':('research','denied',0,0),'storage_fault_outage':('research','outage',0,0),
+              'storage_recovery_allow':('research','allowed',1,1),'authorizer_down_outage':('research','outage',0,0),
+              'authorizer_recovery_allow':('operations','allowed',1,1),'backend_failure_operations':('operations','backend_failure',0,1),
+              'repeat_allow_research':('research','allowed',1,1),
+          })
+          def effects(v):
+              assert isinstance(v,dict) and set(v)==set(targets)
+              assert all(type(v[k]) is int and 0 <= v[k] <= 100 for k in targets)
+              return {k:v[k] for k in targets}
+          def bint(v,lo,hi):
+              assert type(v) is int and lo<=v<=hi
+              return v
+          def hexd(v,length):
+              if v is None: return None
+              assert type(v) is str and re.fullmatch('[a-f0-9]{%d}' % length,v)
+              return v
+          assert r['schema']=='toolbelt-r53h-policy-aware-extauthz-intent/v1'
+          assert r['arch']==os.environ['ARCH'] and r['gateway_image']==os.environ['IMAGE']
+          source=r['source_identity']
+          runner_path=pathlib.Path('candidate/experiments/r53h-policy-aware-extauthz-intent/run.py')
+          workflow_path=pathlib.Path('candidate/.github/workflows/public-r53h-policy-aware-extauthz-intent.yml')
+          runner_bytes=runner_path.read_bytes(); workflow_bytes=workflow_path.read_bytes()
+          def git_blob(raw): return hashlib.sha1((('blob %d\0'%len(raw)).encode())+raw).hexdigest()
+          assert source=={'candidate_commit':os.environ['R53H_CANDIDATE_HEAD'],'runner_blob':git_blob(runner_bytes),
+              'runner_sha256':hashlib.sha256(runner_bytes).hexdigest(),'workflow_blob':git_blob(workflow_bytes),
+              'workflow_sha256':hashlib.sha256(workflow_bytes).hexdigest()}
+          assert source['runner_blob']==os.environ['R53H_RUNNER_BLOB'] and source['runner_sha256']==os.environ['R53H_RUNNER_SHA256']
+          assert source['workflow_blob']==os.environ['R53H_WORKFLOW_BLOB'] and source['workflow_sha256']==os.environ['R53H_WORKFLOW_SHA256']
+          assert r['pass'] is True and r['g2_full_acceptance'] is False
+          assert r['exactly_once_claimed'] is False and r['scoped_retirement'] is True
+          cases=[]
+          for v in r['cases']:
+              assert v['name'] in spec and v['target'] in targets
+              cases.append({'name':v['name'],'target':v['target'],
+                  'http_status':bint(v['http_status'],0,599),
+                  'classification':v['classification'],
+                  'effects_before':effects(v['effects_before']),
+                  'effects_after':effects(v['effects_after']),
+                  'intents_before':bint(v['intents_before'],0,100),
+                  'intents_after':bint(v['intents_after'],0,100),
+              'authorizer_calls_before':v.get('authorizer_calls_before'),'authorizer_calls_after':v.get('authorizer_calls_after'),
+              'authorizer_event_method':v.get('authorizer_event_method'),'authorizer_principal_tag':v.get('authorizer_principal_tag'),
+              'authorizer_principal_count':v.get('authorizer_principal_count')})
+          assert [c['name'] for c in cases]==list(spec), 'exact case sequence'
+          prev_e={'research':0,'operations':0}; prev_i=0
+          for c in cases:
+              target,classification,edelta,idelta=spec[c['name']]
+              assert c['target']==target and c['classification']==classification, c
+              assert c['effects_before']==prev_e and c['intents_before']==prev_i, c
+              for t in targets:
+                  assert c['effects_after'][t]-c['effects_before'][t]==(edelta if t==target else 0), c
+              assert c['intents_after']-c['intents_before']==idelta, c
+              if c['name'].startswith('direct_') or c['name'].startswith('sidecar_') and c['name']!='sidecar_missing_principal':
+                  assert c['http_status']==401, c
+              if c['name']=='sidecar_missing_principal':
+                  assert c['http_status']==403, c
+              if classification=='outage':
+                  assert c['http_status']==503, c
+              if classification=='backend_failure':
+                  assert c['http_status']>=500, c
+              if classification in ('allowed','readonly'):
+                  assert c['http_status']==200, c
+              if c['name'].startswith('readonly_'):
+                  assert c['authorizer_calls_after']-c['authorizer_calls_before']==1, c
+                  expected_method='initialize' if 'initialize' in c['name'] else 'tools/list'
+                  assert c['authorizer_event_method']==expected_method, c
+              elif c['name'].startswith('direct_'):
+                  assert c['authorizer_calls_before'] is None, c
+              elif c['authorizer_calls_before'] is not None:
+                  delta=c['authorizer_calls_after']-c['authorizer_calls_before']
+                  if classification in ('allowed','backend_failure'):
+                      assert delta==1, c
+                  elif c['name'].startswith('sidecar_') and c['name']!='sidecar_missing_principal':
+                      assert delta==0, c
+                  elif c['name']=='storage_fault_outage':
+                      assert delta==1, c
+                  elif c['name']=='authorizer_down_outage':
+                      assert delta==0, c
+                  else:
+                      assert delta in (0,1), c
+              if c['name'].startswith('allow_subject_spoof_variant_'):
+                  assert c['authorizer_principal_tag']=='alpha' and c['authorizer_principal_count']==1, c
+              if c['name']=='sidecar_missing_principal':
+                  assert c['authorizer_calls_after']-c['authorizer_calls_before']==1, c
+              if classification=='denied':
+                  assert 0 < c['http_status'] < 500, c
+              prev_e,prev_i=c['effects_after'],c['intents_after']
+          assert prev_e=={'research':7,'operations':2} and prev_i==10
+          assert effects(r['effects'])==prev_e and r['committed_intents']==10
+          expected_checks={
+              'pinned_worker_blob','pinned_gateway_image','container_name_initially_absent',
+              'network_name_initially_absent','distinct_generated_credentials',
+              'two_distinct_live_worker_processes','native_extauthz_http_listener_started',
+              'authorizer_allowlist_is_routed_cel_subset',
+              'composed_policy_entries','gateway_principal_header_is_derived_and_client_header_is_not_forwarded',
+              'native_gateway_container_started',
+              'native_gateway_listener_ready','actual_sqlite_insert_failure_verified',
+              'authorizer_restarted_same_port','operations_worker_stopped_for_backend_failure',
+              'exact_final_effects','exact_committed_intents',
+              'gateway_identity_accepted_by_authorizer','native_gateway_retired',
+              'native_network_retired','worker_processes_retired',
+              *(f'oracle_allow_{t}' for t in targets),
+              *(f'oracle_cross_deny_{t}' for t in targets),
+              *(f'native_{n}_{s}' for n in ('initialize','discover') for s in ('alpha','beta','revoked')),
+              'deny_missing_sub_tool_call',
+              *(f'sidecar_{n}_denied_zero_intents' for n in ('missing','wrong','user_jwt','duplicate_valid_first','duplicate_valid_last','nonascii','missing_principal')),
+              *(n for n in spec if not n.startswith('sidecar_') and not n.startswith('readonly_')),
+          }
+          assert len(expected_checks)==len(set(expected_checks)), len(expected_checks)
+          checks=r['checks']
+          assert {x['name'] for x in checks}==expected_checks, 'exact check set'
+          assert all(x['pass'] is True for x in checks)
+          assert r['checks_count']==r['checks_passed']==len(expected_checks)
+          assert r['donor_worker_blob']=='afc5223b81a43197544630dd5c96600edcdf8176'
+          projected={'schema':r['schema'],'arch':r['arch'],'pass':True,
+              'g2_full_acceptance':False,'exactly_once_claimed':False,
+              'gateway_image':r['gateway_image'],'cases':cases,'checks':checks,
+              'checks_count':r['checks_count'],'checks_passed':r['checks_passed'],
+              'effects':prev_e,'committed_intents':10,'scoped_retirement':True,
+              'donor_worker_blob':r['donor_worker_blob'],
+              'protected_worker_sha256':hexd(r.get('protected_worker_sha256'),64),
+              'gateway_config_sha256':hexd(r.get('gateway_config_sha256'),64),
+              'limitations':_safe_limitations(r.get('limitations')),
+              'source_identity':r['source_identity'],
+              'producer_receipt_sha256':hashlib.sha256(raw).hexdigest()}
+          assert projected['protected_worker_sha256'] and projected['gateway_config_sha256']
+          dest.mkdir(parents=True,exist_ok=True)
+          receipt=dest/'receipt.json'
+          receipt.write_text(json.dumps(projected,sort_keys=True,indent=2)+'\n')
+          (dest/'SHA256SUMS').write_text(hashlib.sha256(receipt.read_bytes()).hexdigest()+'  receipt.json\n')
+          _state['ok']=True
+          print('INDEPENDENT_R53H_NATIVE_COMPOSED_AUTH_EFFECTS_INTENTS=PASS',r['arch'])
+          PY
+          (cd "$RUNNER_TEMP/r53h-evidence" && sha256sum -c SHA256SUMS)
+      - name: Retire only this ephemeral native workload
+        if: always()
+        run: |
+          set -euo pipefail
+          docker rm -f toolbelt-r53h-policy-aware-extauthz-intent >/dev/null 2>&1 || true
+          docker network rm toolbelt-r53h-policy-aware-extauthz-intent-net >/dev/null 2>&1 || true
+          test -z "$(docker ps -aq --filter name=^/toolbelt-r53h-policy-aware-extauthz-intent$)"
+          test -z "$(docker network ls -q --filter name=^toolbelt-r53h-policy-aware-extauthz-intent-net$)"
+          echo R53H_SCOPED_RETIREMENT=PASS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: r53h-policy-aware-extauthz-intent-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/r53h-evidence/receipt.json
+            ${{ runner.temp }}/r53h-evidence/failure-projection.json
+            ${{ runner.temp }}/r53h-evidence/SHA256SUMS
+          if-no-files-found: warn
+          retention-days: 7
